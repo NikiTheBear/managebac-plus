@@ -4,6 +4,21 @@
 import { roundTo } from './grading.js';
 
 const WD_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const pad2 = (n) => String(n).padStart(2, '0');
+
+export function toDayKey(d) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (!Number.isFinite(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+}
+
+function toShortDate(d) {
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function addLocalDays(d, offset) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset);
+}
 
 function toMin(hhmm) {
   const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
@@ -19,22 +34,47 @@ function fmtDelta(mins) {
   return r > 0 ? `${h}小时${r}分后` : `${h}小时后`;
 }
 
-export function resolveClassNow(timetable = {}, bellSchedule = [], now = new Date()) {
-  const slots = timetable?.slots || [];
-  const todayWd = now.getDay();
-  const nowMin = now.getHours() * 60 + now.getMinutes();
-
-  const attachTime = (s) => {
+function makeAttachTime(bellSchedule = []) {
+  return (s) => {
     const bell = bellSchedule.find((b) => String(b.period) === String(s.period));
     const start = s.start || bell?.start || '';
     const end = s.end || bell?.end || '';
     return { ...s, start, end, startMin: toMin(start), endMin: toMin(end) };
   };
+}
 
-  const today = slots
-    .filter((s) => Number(s.weekday) === todayWd)
+function resolveDayClasses(timetable, date, attachTime) {
+  const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];
+  const isRotating = datedEvents.length > 0;
+  if (isRotating) {
+    const dayKey = toDayKey(date);
+    return datedEvents
+      .filter((s) => s && s.date === dayKey)
+      .map(attachTime)
+      .sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
+  }
+  const slots = Array.isArray(timetable?.slots) ? timetable.slots : [];
+  const wd = date.getDay();
+  return slots
+    .filter((s) => s && Number(s.weekday) === wd)
     .map(attachTime)
     .sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
+}
+
+export function resolveClassNow(timetable = {}, bellSchedule = [], now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];
+  const slots = Array.isArray(timetable?.slots) ? timetable.slots : [];
+  const isRotating = datedEvents.length > 0;
+  const hasAny = isRotating || slots.length > 0;
+  const attachTime = makeAttachTime(bellSchedule);
+
+  const todayWd = nowDate.getDay();
+  const todayDayKey = toDayKey(nowDate);
+  const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+
+  const today = resolveDayClasses(timetable, nowDate, attachTime);
+  const todayDayLabel = today.find((s) => s.dayLabel)?.dayLabel || '';
 
   let current = null;
   let next = null;
@@ -48,19 +88,18 @@ export function resolveClassNow(timetable = {}, bellSchedule = [], now = new Dat
     }
   }
 
-  if (!next && slots.length > 0) {
-    for (let off = 1; off <= 7; off++) {
-      const wd = new Date(now.getTime() + off * 86400000).getDay();
-      const daySlots = slots
-        .filter((s) => Number(s.weekday) === wd)
-        .map(attachTime)
-        .filter((s) => s.startMin !== null)
-        .sort((a, b) => a.startMin - b.startMin);
+  if (!next && hasAny) {
+    const maxLookahead = isRotating ? 14 : 7;
+    for (let off = 1; off <= maxLookahead; off++) {
+      const d = addLocalDays(nowDate, off);
+      const daySlots = resolveDayClasses(timetable, d, attachTime).filter((s) => s.startMin !== null);
       if (daySlots.length > 0) {
         const first = daySlots[0];
+        const wd = d.getDay();
+        const dayPrefix = off === 1 ? '明天' : (off <= 6 ? WD_ZH[wd] : `${toShortDate(d)} ${WD_ZH[wd]}`);
         next = {
           ...first,
-          countdown: `${off === 1 ? '明天' : WD_ZH[wd]} ${first.start}`,
+          countdown: `${dayPrefix} ${first.start}`,
           isToday: false,
         };
         break;
@@ -68,7 +107,82 @@ export function resolveClassNow(timetable = {}, bellSchedule = [], now = new Dat
     }
   }
 
-  return { today, current, next, weekdayZh: WD_ZH[todayWd] };
+  let tomorrowDate = addLocalDays(nowDate, 1);
+  let tomorrow = [];
+  let tomorrowOff = 1;
+  if (hasAny) {
+    for (let off = 1; off <= 7; off++) {
+      const d = addLocalDays(nowDate, off);
+      const classes = resolveDayClasses(timetable, d, attachTime);
+      if (classes.length > 0) {
+        tomorrowDate = d;
+        tomorrow = classes;
+        tomorrowOff = off;
+        break;
+      }
+    }
+  }
+  const tomorrowDayKey = toDayKey(tomorrowDate);
+  const tomorrowDayLabel = tomorrow.find((s) => s.dayLabel)?.dayLabel || '';
+  const tomorrowPrefix = tomorrowOff === 1 ? '明天' : '下个上课日';
+  const tomorrowHeading = `${tomorrowPrefix} · ${WD_ZH[tomorrowDate.getDay()]} ${toShortDate(tomorrowDate)}`;
+
+  return {
+    today,
+    current,
+    next,
+    weekdayZh: WD_ZH[todayWd],
+    isRotating,
+    todayDayKey,
+    todayDayLabel,
+    tomorrow,
+    tomorrowDayKey,
+    tomorrowDayLabel,
+    tomorrowHeading,
+  };
+}
+
+export function buildWeekTimetable(timetable = {}, bellSchedule = [], now = new Date(), weekOffset = 0) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];
+  const isRotating = datedEvents.length > 0;
+  const attachTime = makeAttachTime(bellSchedule);
+  const todayKey = toDayKey(nowDate);
+
+  const dow = nowDate.getDay();
+  const baseToMonday = dow === 6 ? 2 : (dow === 0 ? 1 : 1 - dow);
+  const shiftDays = baseToMonday + (Number(weekOffset) || 0) * 7;
+  const monday = addLocalDays(nowDate, shiftDays);
+  const friday = addLocalDays(monday, 4);
+  const rangeLabel = `${toShortDate(monday)} – ${toShortDate(friday)}`;
+
+  const days = [];
+  for (let i = 0; i < 5; i++) {
+    const d = addLocalDays(monday, i);
+    const dayKey = toDayKey(d);
+    const classes = resolveDayClasses(timetable, d, attachTime);
+    const items = classes.map((s) => ({
+      courseName: s.courseName || '',
+      courseId: s.courseId || '',
+      start: s.start || '',
+      end: s.end || '',
+      period: s.period ?? '',
+      room: s.room || '',
+      teacher: s.teacher || '',
+      dayLabel: s.dayLabel || '',
+    }));
+    days.push({
+      dayKey,
+      weekday: d.getDay(),
+      weekdayZh: WD_ZH[d.getDay()],
+      shortDate: toShortDate(d),
+      isToday: dayKey === todayKey,
+      dayLabel: items.find((item) => item.dayLabel)?.dayLabel || '',
+      items,
+    });
+  }
+
+  return { rangeLabel, isRotating, days };
 }
 
 export function summarizeAttendance(att = {}, threshold = 92) {

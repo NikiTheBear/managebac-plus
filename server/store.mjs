@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, getProfileById } from '../profiles/index.js';
 import { diffSnapshots } from '../shared/diff.js';
 import { evaluatePortfolio, isRulesConfigured, toNum } from '../shared/grading.js';
+import { parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
@@ -13,6 +14,8 @@ const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
 const JUNK_TASK_TITLE_RE = /^(tasks|all tasks|view all|new task|export|submit coursework|submit|view task|view submission|dropbox|edit|download|more)$/i;
 const MONTH_DAY_BADGE_RE = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})$/i;
 const NOT_ASSESSED_RE = /not\s+assessed(\s+yet)?/i;
+const MISSING_STATUS_RE = /missing|overdue|not\s+submitted/i;
+const STALE_PAST_MS = 7 * 86400000;
 const NON_ACADEMIC_COURSE_RE = /\b(self\s*study|grade\s*\d+\s*ss|study\s*hall|advisory|homeroom)\b/i;
 const DEFAULT_NON_ACADEMIC_EXCLUDES = ['Self\\s*Study', 'Grade\\s*\\d+\\s*SS'];
 const MONTH_MAP = {
@@ -94,7 +97,12 @@ function taskRichness(t) {
   if (t?.categoryName) score += 8;
   if (t?.teacherComment) score += 6;
   if (t?.url) score += 4;
+  if (t?.categoryWeight !== null && t?.categoryWeight !== undefined && t?.categoryWeight !== '') score += 3;
+  if (t?.submissionType) score += 2;
+  if (t?.description) score += 2;
+  if (t?.dueTimeExplicit) score += 2;
   if (t?.typeTag && t.typeTag !== 'Task') score += 2;
+  if (t?.sectionHint) score += 1;
   if (t?.source === 'manual') score += 200;
   return score;
 }
@@ -105,12 +113,28 @@ function mergeDuplicateTask(existing, incoming, localDone = null) {
   const loser = incomingWins ? existing : incoming;
   let updated = incomingWins;
 
-  const fillFields = ['dueDate', 'scoreText', 'categoryName', 'teacherComment', 'url', 'statusText'];
+  const prevWinnerDueDate = winner.dueDate;
+  const fillFields = ['dueDate', 'scoreText', 'categoryName', 'teacherComment', 'url', 'statusText', 'submissionType', 'description', 'sectionHint'];
   for (const field of fillFields) {
     if (!winner[field] && loser[field]) {
       winner[field] = loser[field];
       updated = true;
     }
+  }
+  if ((winner.categoryWeight === null || winner.categoryWeight === undefined || winner.categoryWeight === '')
+    && loser.categoryWeight !== null && loser.categoryWeight !== undefined && loser.categoryWeight !== '') {
+    winner.categoryWeight = loser.categoryWeight;
+    updated = true;
+  }
+  if (!prevWinnerDueDate && loser.dueDate && loser.dueTimeExplicit !== undefined) {
+    winner.dueTimeExplicit = loser.dueTimeExplicit;
+    updated = true;
+  } else if (winner.dueTimeExplicit === undefined && loser.dueTimeExplicit !== undefined) {
+    winner.dueTimeExplicit = loser.dueTimeExplicit;
+    updated = true;
+  } else if (!winner.dueTimeExplicit && loser.dueTimeExplicit === true && (!winner.dueDate || winner.dueDate === loser.dueDate)) {
+    winner.dueTimeExplicit = true;
+    updated = true;
   }
   if ((winner.score === null || winner.score === undefined || winner.score === '')
     && loser.score !== null && loser.score !== undefined && loser.score !== '') {
@@ -129,6 +153,118 @@ function mergeDuplicateTask(existing, incoming, localDone = null) {
   }
 
   return { task: winner, updated };
+}
+
+function normalizeCategoryKey(name) {
+  return String(name ?? '')
+    .replace(/\s*\(\s*\d+(?:\.\d+)?\s*%\s*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function matchCategoryWeight(categoryName, course) {
+  const needle = normalizeCategoryKey(categoryName);
+  if (!needle || !course || !Array.isArray(course.categories) || course.categories.length === 0) return null;
+  let prefixMatch = null;
+  for (const cat of course.categories) {
+    if (!cat || typeof cat !== 'object') continue;
+    const w = nullableNum(cat.weight);
+    if (w === null) continue;
+    const key = normalizeCategoryKey(cat.name);
+    if (!key) continue;
+    if (key === needle) return w;
+    if (prefixMatch === null && (key.startsWith(needle) || needle.startsWith(key))) {
+      prefixMatch = w;
+    }
+  }
+  return prefixMatch;
+}
+
+function normalizeTimetable(tt) {
+  const raw = tt && typeof tt === 'object' && !Array.isArray(tt) ? tt : {};
+  const slots = Array.isArray(raw.slots) ? raw.slots.filter((s) => s && typeof s === 'object') : [];
+  const datedEvents = Array.isArray(raw.datedEvents) ? raw.datedEvents.filter((e) => e && typeof e === 'object') : [];
+  const mode = raw.mode === 'dated' || raw.mode === 'weekly'
+    ? raw.mode
+    : (datedEvents.length > 0 ? 'dated' : 'weekly');
+  const source = typeof raw.source === 'string' && raw.source
+    ? raw.source
+    : (slots.length > 0 || datedEvents.length > 0 ? 'sync' : '');
+  const normalized = {
+    ...raw,
+    mode,
+    source,
+    updatedAt: raw.updatedAt || null,
+    slots,
+    datedEvents,
+  };
+  if (raw.stats && typeof raw.stats === 'object') {
+    normalized.stats = raw.stats;
+  }
+  return normalized;
+}
+
+function weekdayFromDateKey(dateKey) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return null;
+  return d.getDay();
+}
+
+function normalizeWeekday(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  const n = Number(value);
+  if (!Number.isInteger(n)) return null;
+  if (n === 7) return 0;
+  return n >= 0 && n <= 6 ? n : null;
+}
+
+function sanitizeTimetableSlot(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const weekday = normalizeWeekday(raw.weekday);
+  if (weekday === null) return null;
+  const courseName = String(raw.courseName ?? '').trim();
+  const courseId = String(raw.courseId ?? '').trim();
+  if (!courseName && !courseId) return null;
+  const periodNum = nullableNum(raw.period);
+  const period = periodNum !== null
+    ? periodNum
+    : (raw.period !== null && raw.period !== undefined && String(raw.period).trim() ? String(raw.period).trim() : null);
+  return {
+    weekday,
+    period,
+    start: String(raw.start ?? '').trim(),
+    end: String(raw.end ?? '').trim(),
+    courseName,
+    courseId,
+    room: String(raw.room ?? '').trim(),
+    teacher: String(raw.teacher ?? '').trim(),
+    dayLabel: String(raw.dayLabel ?? '').trim(),
+  };
+}
+
+function sanitizeDatedEvent(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const dateRaw = String(raw.date ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateRaw) || toLocalDayKey(dateRaw) !== dateRaw) return null;
+  const courseName = String(raw.courseName ?? '').trim();
+  const courseId = String(raw.courseId ?? '').trim();
+  if (!courseName && !courseId) return null;
+  const weekday = normalizeWeekday(raw.weekday) ?? weekdayFromDateKey(dateRaw) ?? 0;
+  return {
+    date: dateRaw,
+    weekday,
+    start: String(raw.start ?? '').trim(),
+    end: String(raw.end ?? '').trim(),
+    courseName,
+    courseId,
+    room: String(raw.room ?? '').trim(),
+    teacher: String(raw.teacher ?? '').trim(),
+    dayLabel: String(raw.dayLabel ?? '').trim(),
+  };
 }
 
 function healCoursesAndExcludePatterns(db) {
@@ -184,7 +320,7 @@ function healCoursesAndExcludePatterns(db) {
   return { changed, coursesChanged };
 }
 
-function healTasksArray(rawTasks, localDone = null, now = new Date()) {
+function healTasksArray(rawTasks, localDone = null, now = new Date(), courses = []) {
   if (!Array.isArray(rawTasks)) return { tasks: [], changed: Boolean(rawTasks) };
   const nowMs = now.getTime();
   let changed = false;
@@ -217,6 +353,14 @@ function healTasksArray(rawTasks, localDone = null, now = new Date()) {
       const dueMs = new Date(task.dueDate).getTime();
       if (Number.isFinite(dueMs) && dueMs > nowMs) {
         task.status = 'upcoming';
+        changed = true;
+      }
+    }
+    if (task.status === 'upcoming' && !MISSING_STATUS_RE.test(statusText) && task.dueDate) {
+      const dueMs = new Date(task.dueDate).getTime();
+      if (Number.isFinite(dueMs) && dueMs < nowMs - STALE_PAST_MS) {
+        task.status = 'submitted';
+        task.statusText = task.statusText || '往期任务';
         changed = true;
       }
     }
@@ -266,6 +410,30 @@ function healTasksArray(rawTasks, localDone = null, now = new Date()) {
     const { task: merged } = mergeDuplicateTask(prevTask, task, localDone);
     pass2[prevIdx] = merged;
     changed = true;
+  }
+
+  // 第三轮：基于课程 categories 回填缺失的 categoryWeight
+  if (Array.isArray(courses) && courses.length > 0) {
+    const courseById = new Map();
+    const courseByName = new Map();
+    for (const c of courses) {
+      if (!c || typeof c !== 'object') continue;
+      if (c.id) courseById.set(String(c.id), c);
+      const cname = String(c.name || '').trim().toLowerCase();
+      if (cname && !courseByName.has(cname)) courseByName.set(cname, c);
+    }
+    for (const task of pass2) {
+      if (task.categoryName && (task.categoryWeight === null || task.categoryWeight === undefined || task.categoryWeight === '')) {
+        const course = (task.courseId && courseById.get(String(task.courseId)))
+          || (task.courseName && courseByName.get(String(task.courseName).trim().toLowerCase()))
+          || null;
+        const matchedWeight = matchCategoryWeight(task.categoryName, course);
+        if (matchedWeight !== null) {
+          task.categoryWeight = matchedWeight;
+          changed = true;
+        }
+      }
+    }
   }
 
   return { tasks: pass2, changed };
@@ -345,9 +513,25 @@ function healDbInPlace(db, now = new Date()) {
   const courseRes = healCoursesAndExcludePatterns(db);
   if (courseRes.changed) changed = true;
 
-  const taskRes = healTasksArray(db.dataset.tasks, db.settings.localDone || null, now);
+  const taskRes = healTasksArray(db.dataset.tasks, db.settings.localDone || null, now, db.dataset.courses || []);
   if (taskRes.changed) {
     db.dataset.tasks = taskRes.tasks;
+    changed = true;
+  }
+
+  const rawTt = db.dataset.timetable;
+  const normTt = normalizeTimetable(rawTt);
+  if (!rawTt
+    || typeof rawTt !== 'object'
+    || Array.isArray(rawTt)
+    || !Array.isArray(rawTt.slots)
+    || !Array.isArray(rawTt.datedEvents)
+    || rawTt.slots.length !== normTt.slots.length
+    || rawTt.datedEvents.length !== normTt.datedEvents.length
+    || rawTt.mode !== normTt.mode
+    || rawTt.source !== normTt.source
+    || (rawTt.updatedAt ?? null) !== normTt.updatedAt) {
+    db.dataset.timetable = normTt;
     changed = true;
   }
 
@@ -593,7 +777,7 @@ function createDefaultDb() {
       syncedAt: null,
       courses: [],
       tasks: [],
-      timetable: { slots: [] },
+      timetable: normalizeTimetable(null),
       attendance: { overallRate: null, present: 0, absent: 0, late: 0, excused: 0, byCourse: [] },
     },
     simulations: {},
@@ -755,7 +939,7 @@ export class LocalStore {
         syncedAt: nowIso,
         courses: [],
         tasks: [],
-        timetable: { slots: [] },
+        timetable: normalizeTimetable(null),
         attendance: { overallRate: null, present: 0, absent: 0, late: 0, excused: 0, byCourse: [] },
       }
       : deepClone(this.db.dataset);
@@ -801,7 +985,7 @@ export class LocalStore {
       if (!old) {
         taskMap.set(t.id, t);
       } else {
-        taskMap.set(t.id, {
+        const merged = {
           ...old,
           ...t,
           dueDate: t.dueDate || old.dueDate,
@@ -812,13 +996,51 @@ export class LocalStore {
           statusText: t.statusText || old.statusText,
           teacherComment: t.teacherComment ?? old.teacherComment,
           url: t.url || old.url,
-        });
+        };
+        if (t.categoryWeight === null || t.categoryWeight === undefined || t.categoryWeight === '') {
+          if (old.categoryWeight !== null && old.categoryWeight !== undefined && old.categoryWeight !== '') {
+            merged.categoryWeight = old.categoryWeight;
+          }
+        }
+        if (!t.submissionType && old.submissionType) merged.submissionType = old.submissionType;
+        if (!t.description && old.description) merged.description = old.description;
+        if (!t.sectionHint && old.sectionHint) merged.sectionHint = old.sectionHint;
+        if (t.dueTimeExplicit === undefined) {
+          if (t.dueDate && old.dueDate && t.dueDate === old.dueDate && old.dueTimeExplicit !== undefined) {
+            merged.dueTimeExplicit = old.dueTimeExplicit;
+          } else if (!t.dueDate && old.dueTimeExplicit !== undefined) {
+            merged.dueTimeExplicit = old.dueTimeExplicit;
+          }
+        } else if (t.dueTimeExplicit === false && t.dueDate && old.dueDate && t.dueDate === old.dueDate && old.dueTimeExplicit === true) {
+          merged.dueTimeExplicit = true;
+        }
+        taskMap.set(t.id, merged);
       }
     }
     next.tasks = Array.from(taskMap.values());
 
-    if (payload.timetable?.slots?.length > 0) {
-      next.timetable = payload.timetable;
+    const hasManualTimetable = next.timetable?.source === 'manual';
+    if (!hasManualTimetable) {
+      if (typeof payload.timetableIcs === 'string' && payload.timetableIcs.includes('BEGIN:VEVENT')) {
+        try {
+          const parsedTt = parseIcsToTimetable(payload.timetableIcs, next.courses);
+          if ((parsedTt?.datedEvents?.length > 0) || (parsedTt?.slots?.length > 0)) {
+            next.timetable = normalizeTimetable({
+              ...parsedTt,
+              source: parsedTt.source || 'ics',
+              updatedAt: parsedTt.updatedAt || nowIso,
+            });
+          }
+        } catch {
+          // 忽略异常 ICS，避免影响成绩与作业同步
+        }
+      } else if (payload.timetable && ((payload.timetable.datedEvents?.length > 0) || (payload.timetable.slots?.length > 0))) {
+        next.timetable = normalizeTimetable({
+          ...payload.timetable,
+          source: payload.timetable.source || 'sync',
+          updatedAt: payload.timetable.updatedAt || nowIso,
+        });
+      }
     }
     if (payload.attendance && (payload.attendance.overallRate !== null || payload.attendance.present > 0 || payload.attendance.byCourse?.length > 0)) {
       next.attendance = payload.attendance;
@@ -826,7 +1048,7 @@ export class LocalStore {
 
     // 在 diff 与快照前先对合并后的课程和任务做温和自愈（避免为垃圾链接/日期徽章误生成事件）
     const nowDate = new Date(nowIso);
-    next.tasks = healTasksArray(next.tasks, this.db.settings.localDone || null, nowDate).tasks;
+    next.tasks = healTasksArray(next.tasks, this.db.settings.localDone || null, nowDate, next.courses).tasks;
     healCoursesAndExcludePatterns({ settings: this.db.settings, dataset: next });
 
     // 从 sample / empty 切换到 live 时不制造虚假 diff 事件，并清掉旧样例事件与快照
@@ -1043,6 +1265,57 @@ export class LocalStore {
     };
     this.save();
     return this.db;
+  }
+
+  importTimetableIcs(icsText) {
+    const emptyErr = '未在 .ics 中识别到有效课程时段（请确认导出的是含具体上课时间的课表日历）';
+    if (typeof icsText !== 'string' || !icsText.trim()) {
+      return { ok: false, error: emptyErr };
+    }
+    let parsed;
+    try {
+      parsed = parseIcsToTimetable(icsText, this.db.dataset.courses || []);
+    } catch {
+      return { ok: false, error: emptyErr };
+    }
+    const datedCount = Array.isArray(parsed?.datedEvents) ? parsed.datedEvents.length : 0;
+    const slotCount = Array.isArray(parsed?.slots) ? parsed.slots.length : 0;
+    if (datedCount === 0 && slotCount === 0) {
+      return { ok: false, error: emptyErr };
+    }
+    this.db.dataset.timetable = normalizeTimetable({
+      ...parsed,
+      source: parsed.source || 'ics',
+      updatedAt: new Date().toISOString(),
+    });
+    this.save();
+    return {
+      ok: true,
+      timetable: this.db.dataset.timetable,
+      stats: parsed.stats || {
+        totalEvents: datedCount,
+        timedClasses: datedCount,
+      },
+    };
+  }
+
+  saveManualTimetable(payload = {}) {
+    const rawSlots = Array.isArray(payload?.slots) ? payload.slots : [];
+    const rawDated = Array.isArray(payload?.datedEvents) ? payload.datedEvents : [];
+    const slots = rawSlots.map(sanitizeTimetableSlot).filter(Boolean);
+    const datedEvents = rawDated.map(sanitizeDatedEvent).filter(Boolean);
+    const mode = payload?.mode === 'dated' || payload?.mode === 'weekly'
+      ? payload.mode
+      : (datedEvents.length > 0 ? 'dated' : 'weekly');
+    this.db.dataset.timetable = normalizeTimetable({
+      mode,
+      source: 'manual',
+      updatedAt: new Date().toISOString(),
+      slots,
+      datedEvents,
+    });
+    this.save();
+    return { ok: true, timetable: this.db.dataset.timetable };
   }
 
   saveDiagnostic(report) {

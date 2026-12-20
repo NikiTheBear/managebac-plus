@@ -18,8 +18,8 @@ import {
   shouldExcludeCourse,
 } from '../shared/grading.js';
 import { classifyTaskBucket, diffSnapshots, isNotAssessed } from '../shared/diff.js';
-import { resolveClassNow } from '../shared/schedule.js';
-import { exportTasksToIcs } from '../shared/ical.js';
+import { buildWeekTimetable, resolveClassNow } from '../shared/schedule.js';
+import { exportTasksToIcs, parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 import { createAppServer } from '../server/index.mjs';
 import { LocalStore, toLocalDayKey } from '../server/store.mjs';
@@ -250,7 +250,10 @@ test('Collector parser handles non-table flex/grid Task Category Averages with s
       },
       querySelector: () => null,
     };
-    for (const ch of children) ch.parentElement = el;
+    for (let i = 0; i < children.length; i++) {
+      children[i].parentElement = el;
+      children[i].previousElementSibling = i > 0 ? children[i - 1] : null;
+    }
     return el;
   };
 
@@ -345,7 +348,7 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
 
     const h = await (await fetch(`${base}/api/health`)).json();
     assert.equal(h.ok, true);
-    assert.equal(h.version, '0.3.0');
+    assert.equal(h.version, '0.5.0');
     assert.equal(h.source, 'empty');
 
     const initSt = await (await fetch(`${base}/api/state`)).json();
@@ -653,6 +656,354 @@ test('v0.4.0 LocalStore: daily snapshot dedupe, unweighted unification & self-he
     assert.equal(st.events.length, 1);
     assert.equal(st.events[0].type, 'course_overall_changed');
     assert.equal(st.events[0].category, 'grade');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.5.0 iCal rotating timetable parser, resolveClassNow tomorrow & buildWeekTimetable', () => {
+  const sampleCourses = [
+    { id: 'c_chem', name: 'AP Chemistry 10', code: 'AP00CHE01' },
+    { id: 'c_math', name: 'AP Calculus BC 10', code: 'AP00CBC01' },
+    { id: 'c_phys', name: 'AP Physics I', code: 'AP00PHY01' },
+  ];
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'BEGIN:VEVENT',
+    'DTSTART;VALUE=DATE:20261221',
+    'DTEND;VALUE=DATE:20261222',
+    'SUMMARY:Winter Assembly (All Day)',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'DTSTART;TZID=Asia/Shanghai:20261221T080000',
+    'DTEND;TZID=Asia/Shanghai:20261221T092000',
+    'SUMMARY:AP Chemistry 10 - Day 1',
+    'LOCATION:Science Wing 302',
+    'DESCRIPTION:Teacher: Dr. Demo',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'DTSTART;TZID=Asia/Shanghai:20261222T094000',
+    'DTEND;TZID=Asia/Shanghai:20261222T110000',
+    'SUMMARY:AP Calculus BC 10',
+    ' - Day 2',
+    'LOCATION:Math Hall 205',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'DTSTART;TZID=Asia/Shanghai:20261228T080000',
+    'DTEND;TZID=Asia/Shanghai:20261228T092000',
+    'SUMMARY:AP Physics I - Day 5',
+    'LOCATION:Lab 101',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+
+  const tt = parseIcsToTimetable(ics, sampleCourses);
+  assert.equal(tt.mode, 'dated');
+  assert.equal(tt.datedEvents.length, 3);
+  assert.equal(tt.stats.totalEvents, 4);
+  assert.equal(tt.stats.timedClasses, 3);
+  assert.equal(tt.datedEvents[0].courseId, 'c_chem');
+  assert.equal(tt.datedEvents[0].room, 'Science Wing 302');
+  assert.equal(tt.datedEvents[0].dayLabel, 'Day 1');
+  // Folded line unfolded cleanly
+  assert.ok(tt.datedEvents[1].courseName.includes('Calculus BC'));
+  assert.equal(tt.datedEvents[1].courseId, 'c_math');
+  assert.equal(tt.datedEvents[1].dayLabel, 'Day 2');
+
+  const monMorning = new Date(2026, 11, 21, 8, 25, 0);
+  const nowRes = resolveClassNow(tt, BNDS_AP_NEWUI_PROFILE.bellSchedule, monMorning);
+  assert.equal(nowRes.isRotating, true);
+  assert.equal(nowRes.todayDayKey, '2026-12-21');
+  assert.equal(nowRes.todayDayLabel, 'Day 1');
+  assert.equal(nowRes.current?.courseName, tt.datedEvents[0].courseName);
+  assert.equal(nowRes.tomorrowDayKey, '2026-12-22');
+  assert.equal(nowRes.tomorrow.length, 1);
+  assert.equal(nowRes.tomorrow[0].room, 'Math Hall 205');
+
+  const week0 = buildWeekTimetable(tt, BNDS_AP_NEWUI_PROFILE.bellSchedule, monMorning, 0);
+  assert.equal(week0.isRotating, true);
+  assert.equal(week0.days.length, 5);
+  assert.equal(week0.days[0].items.length, 1);
+  assert.equal(week0.days[1].items.length, 1);
+  const week1 = buildWeekTimetable(tt, BNDS_AP_NEWUI_PROFILE.bellSchedule, monMorning, 1);
+  assert.equal(week1.days[0].items[0].courseId, 'c_phys');
+  assert.equal(week1.days[0].dayLabel, 'Day 5');
+});
+
+test('v0.5.0 HTTP timetable endpoints: POST /api/timetable/import-ics & PUT /api/timetable emit SSE', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-tt-api-'));
+  const server = createAppServer({ dataDir: tmpDir });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+
+  const sseAbort = new AbortController();
+  let sseText = '';
+  const ssePromise = (async () => {
+    const resp = await fetch(`${base}/api/stream`, { signal: sseAbort.signal });
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      sseText += decoder.decode(value, { stream: true });
+      if (sseText.includes('"reason":"timetable_edit"')) break;
+    }
+  })().catch(() => {});
+
+  try {
+    await new Promise((r) => setTimeout(r, 60));
+
+    const badImport = await fetch(`${base}/api/timetable/import-ics`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ icsText: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' }),
+    });
+    assert.equal(badImport.status, 400);
+
+    const sampleIcs = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'DTSTART;TZID=Asia/Shanghai:20261221T080000',
+      'DTEND;TZID=Asia/Shanghai:20261221T092000',
+      'SUMMARY:AP Chemistry 10 - Day 1',
+      'LOCATION:Lab 201',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n');
+    const goodImport = await (await fetch(`${base}/api/timetable/import-ics`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ icsText: sampleIcs }),
+    })).json();
+    assert.equal(goodImport.ok, true);
+    assert.equal(goodImport.timetable.datedEvents.length, 1);
+
+    const manualRes = await (await fetch(`${base}/api/timetable`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mode: 'weekly',
+        slots: [
+          { weekday: 1, period: '1', start: '08:00', end: '09:20', courseName: 'AP Physics I', room: 'Room 401' },
+        ],
+      }),
+    })).json();
+    assert.equal(manualRes.ok, true);
+    assert.equal(manualRes.timetable.source, 'manual');
+    assert.equal(manualRes.timetable.slots.length, 1);
+
+    const st = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(st.dataset.timetable.source, 'manual');
+    assert.equal(st.dataset.timetable.slots[0].room, 'Room 401');
+
+    await Promise.race([ssePromise, new Promise((r) => setTimeout(r, 500))]);
+    assert.ok(sseText.includes('"reason":"timetable_import"'));
+    assert.ok(sseText.includes('"reason":"timetable_edit"'));
+  } finally {
+    sseAbort.abort();
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.5.0 parser: cross-matches courseCategories weight, detects dropbox, respects Completed heading', () => {
+  const bundled = fs.readFileSync(path.resolve('extension/content.js'), 'utf8');
+  const marker = '/* ==================== 极简克制的页内胶囊按钮 ==================== */';
+  const idx = bundled.indexOf(marker);
+  assert.ok(idx > 0);
+  const scriptSrc = `${bundled.slice(0, idx)}\nthis.__parseTasks = parseCoreTasks;\n})();`;
+
+  const makeEl = ({ tag = 'DIV', text = '', href = '', cls = '', children = [] }) => {
+    const el = {
+      tagName: tag,
+      className: cls,
+      textContent: text,
+      children,
+      parentElement: null,
+      getAttribute: (k) => (k === 'href' ? href : ''),
+      matches: (sel) => {
+        if (sel.includes('a[href')) return tag === 'A' && href.includes('/core_tasks/');
+        return false;
+      },
+      closest: (sel) => {
+        let cur = el;
+        while (cur) {
+          if (/^H[1-6]$/.test(cur.tagName) && sel.includes('h1')) return cur;
+          if (cur.tagName === 'A' && sel.includes('a')) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        if (sel.includes('a[href*="/core_tasks/"]')) {
+          return out.filter((n) => n.tagName === 'A' && n.getAttribute('href').includes('/core_tasks/'));
+        }
+        if (sel.includes('badge') || sel.includes('pill') || sel.includes('tag') || sel.includes('chip')) {
+          return out.filter((n) => /(badge|pill|tag|chip)/i.test(n.className || ''));
+        }
+        if (sel.includes('status') || sel.includes('grade') || sel.includes('score')) {
+          return out.filter((n) => /(status|grade|score|mark)/i.test(n.className || ''));
+        }
+        if (sel.includes('description') || sel.includes('notes') || sel.includes(', p')) {
+          return out.filter((n) => /(description|notes)/i.test(n.className || '') || n.tagName === 'P');
+        }
+        if (sel === 'span, small, div, a') {
+          return out.filter((n) => ['SPAN', 'SMALL', 'DIV', 'A'].includes(n.tagName));
+        }
+        if (sel === 'h1, h2, h3, h4') {
+          return out.filter((n) => /^H[1-4]$/.test(n.tagName));
+        }
+        return [];
+      },
+      querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
+    };
+    for (let i = 0; i < children.length; i++) {
+      children[i].parentElement = el;
+      children[i].previousElementSibling = i > 0 ? children[i - 1] : null;
+    }
+    return el;
+  };
+
+  const courseCats = [
+    { name: 'Homework & Classwork (20%)', weight: 20, average: 95 },
+    { name: 'Tests (Majors) (30%)', weight: 30, average: 92 },
+  ];
+
+  const upcomingCard = makeEl({
+    cls: 'task-card',
+    text: 'Homework & Classwork Dec25 Unit Practice 7 Submit Coursework Not Assessed Yet',
+    children: [
+      makeEl({ tag: 'SPAN', cls: 'badge', text: 'Dec25' }),
+      makeEl({ tag: 'SPAN', cls: 'chip', text: 'Homework & Classwork' }),
+      makeEl({ tag: 'A', href: '/student/classes/10000101/core_tasks/7001', text: 'Unit Practice 7' }),
+      makeEl({ tag: 'P', cls: 'description', text: 'Complete problems 1 to 10 and upload PDF.' }),
+      makeEl({ tag: 'SPAN', cls: 'status', text: 'Not Assessed Yet' }),
+      makeEl({ tag: 'A', href: '/student/classes/10000101/core_tasks/7001', text: 'Submit Coursework' }),
+    ],
+  });
+  const upcomingSection = makeEl({
+    cls: 'task-section',
+    children: [makeEl({ tag: 'H3', text: 'Upcoming' }), upcomingCard],
+  });
+
+  const pastCard = makeEl({
+    cls: 'task-card',
+    text: 'Tests (Majors) Dec10 Chapter 3 Test Not Assessed Yet',
+    children: [
+      makeEl({ tag: 'SPAN', cls: 'badge', text: 'Dec10' }),
+      makeEl({ tag: 'SPAN', cls: 'chip', text: 'Tests' }),
+      makeEl({ tag: 'A', href: '/student/classes/10000101/core_tasks/7002', text: 'Chapter 3 Test' }),
+      makeEl({ tag: 'SPAN', cls: 'status', text: 'Not Assessed Yet' }),
+    ],
+  });
+  const completedSection = makeEl({
+    cls: 'task-section',
+    children: [makeEl({ tag: 'H3', text: 'Completed' }), pastCard],
+  });
+
+  const mockDoc = makeEl({ tag: 'BODY', children: [upcomingSection, completedSection] });
+  const ctx = {
+    console, URL, Date, RegExp, Map, Set, Array, Object, String, Number, Math, JSON,
+    location: { origin: 'https://bnds.managebac.cn', pathname: '/student/classes/10000101/core_tasks', href: '', hash: '' },
+    document: mockDoc,
+    chrome: { runtime: { onMessage: { addListener: () => {} }, sendMessage: () => {} } },
+  };
+  vm.runInNewContext(scriptSrc, ctx);
+
+  const tasks = ctx.__parseTasks(mockDoc, 'https://bnds.managebac.cn', '10000101', 'AP Chemistry 10', courseCats);
+  assert.equal(tasks.length, 2);
+  const up = tasks.find((t) => t.id === 'mb_7001');
+  const past = tasks.find((t) => t.id === 'mb_7002');
+  assert.equal(up.categoryName, 'Homework & Classwork');
+  assert.equal(up.categoryWeight, 20);
+  assert.equal(up.submissionType, 'dropbox');
+  assert.equal(up.sectionHint, 'upcoming');
+  assert.ok(up.description.includes('upload PDF'));
+  assert.equal(past.sectionHint, 'completed');
+  assert.equal(past.status, 'submitted');
+  assert.equal(past.categoryWeight, 30);
+});
+
+test('v0.5.0 LocalStore: heals stale (>7d) past unassessed tasks to submitted & preserves future upcoming', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-stale-'));
+  const dbPath = path.join(tmpDir, 'db.json');
+  try {
+    const now = new Date();
+    const staleIso = new Date(now.getTime() - 15 * 86400000).toISOString();
+    const futureIso = new Date(now.getTime() + 3 * 86400000).toISOString();
+    const db = {
+      version: 2,
+      profileId: 'bnds-ap-newui',
+      dataset: {
+        source: 'live',
+        syncedAt: now.toISOString(),
+        courses: [
+          {
+            id: 'c1',
+            name: 'AP Chemistry 10',
+            track: 'ap',
+            includeInGpa: true,
+            overallPercent: 95,
+            categories: [{ id: 'hw', name: 'Homework & Classwork', weight: 20, average: 95 }],
+          },
+        ],
+        tasks: [
+          {
+            id: 'old1',
+            courseId: 'c1',
+            title: 'Old Unit Review',
+            status: 'upcoming',
+            statusText: '',
+            dueDate: staleIso,
+            categoryName: 'Homework & Classwork',
+          },
+          {
+            id: 'fut1',
+            courseId: 'c1',
+            title: 'Upcoming Lab Report',
+            status: 'upcoming',
+            statusText: 'Not Assessed Yet',
+            dueDate: futureIso,
+            categoryName: 'Homework & Classwork',
+          },
+        ],
+        timetable: { slots: [] },
+      },
+      snapshots: [],
+      events: [],
+      localDone: {},
+      manualTasks: [],
+      settings: {
+        theme: 'light',
+        useWeightedGpa: false,
+        gpaRulesCompleted: true,
+        gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43),
+        courseOverrides: {},
+      },
+    };
+    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2));
+
+    const store = new LocalStore(tmpDir);
+    const st = store.getState();
+    const oldTask = st.dataset.tasks.find((t) => t.id === 'old1');
+    const futTask = st.dataset.tasks.find((t) => t.id === 'fut1');
+    assert.equal(oldTask.status, 'submitted');
+    assert.equal(oldTask.statusText, '往期任务');
+    assert.equal(oldTask.categoryWeight, 20);
+    assert.equal(futTask.status, 'upcoming');
+    assert.equal(futTask.categoryWeight, 20);
+    assert.ok(Array.isArray(st.dataset.timetable.datedEvents));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

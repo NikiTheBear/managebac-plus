@@ -152,7 +152,7 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         return sendJson(res, 200, {
           ok: true,
           app: 'ManageBac+ Local Server',
-          version: '0.3.0',
+          version: '0.5.0',
           source: st.dataset.source,
           courseCount: (st.dataset.courses || []).length,
           taskCount: (st.dataset.tasks || []).length,
@@ -235,6 +235,23 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         const state = store.loadSamplePreview();
         emitStateUpdated('sample');
         return sendJson(res, 200, { ok: true, state });
+      }
+
+      if (pathname === '/api/timetable/import-ics' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = store.importTimetableIcs(body?.icsText);
+        if (!result.ok) {
+          return sendJson(res, 400, result);
+        }
+        emitStateUpdated('timetable_import');
+        return sendJson(res, 200, result);
+      }
+
+      if (pathname === '/api/timetable' && req.method === 'PUT') {
+        const body = await readJsonBody(req);
+        const result = store.saveManualTimetable(body);
+        emitStateUpdated('timetable_edit');
+        return sendJson(res, 200, result);
       }
 
       if (pathname === '/api/diagnostic' && req.method === 'POST') {

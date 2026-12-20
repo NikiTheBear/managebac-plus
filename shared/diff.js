@@ -225,6 +225,9 @@ export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {
   if (task.status === 'submitted' && !(hasDueDate && dueMs > nowMs && isNotAssessed(task))) {
     return 'done';
   }
+  if (task.status === 'upcoming' && task.sectionHint === 'completed' && hasDueDate && dueMs < nowMs) {
+    return 'done';
+  }
 
   if (!hasDueDate) return 'later';
   const diffMs = dueMs - nowMs;
