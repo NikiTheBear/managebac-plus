@@ -19,13 +19,13 @@
       <span id="status-pill" class="pill">检测中</span>
     </div>
 
-    <div class="stats">
-      <div class="stat">
+    <div class="stats" id="stats-row">
+      <div class="stat" id="stat-w-box">
         <div class="stat-l">加权 GPA</div>
         <div class="stat-v" id="gpa-w">—</div>
       </div>
       <div class="stat">
-        <div class="stat-l">未加权 GPA</div>
+        <div class="stat-l" id="gpa-u-label">当前 GPA</div>
         <div class="stat-v" id="gpa-u">—</div>
       </div>
       <div class="stat">
@@ -43,16 +43,15 @@
         <span>自动同步全部课程</span>
       </label>
       <select id="auto-sync-interval" aria-label="自动同步间隔">
-        <option value="10">10 分钟</option>
-        <option value="15" selected>15 分钟</option>
-        <option value="30">30 分钟</option>
-        <option value="60">60 分钟</option>
+        <option value="30">30 秒</option>
+        <option value="60" selected>60 秒</option>
+        <option value="300">5 分钟</option>
+        <option value="900">15 分钟</option>
       </select>
     </div>
 
     <div class="actions">
-      <button id="btn-sync" class="btn btn-primary">一键同步全部课程</button>
-      <button id="btn-open" class="btn">打开 Web 工作台</button>
+      <button id="btn-open" class="btn btn-primary">打开 Web 工作台</button>
       <button id="btn-gpa" class="btn">配置 GPA 规则</button>
     </div>
 

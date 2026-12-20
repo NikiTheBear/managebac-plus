@@ -19,39 +19,38 @@
  */
 export const GPA_RULE_TEMPLATES = {
   bnds_ref_43: {
-    name: 'BNDS 4.3 参考 · 含 A+',
+    name: 'BNDS 官方规则 (4.3 制 · 无加权 · .5 四舍五入)',
     maxGpa: 4.3,
     rounding: 'round',
+    roundToIntegerAtHalf: true,
     precision: 2,
     gpaPrecision: 3,
-    weightingMode: 'additive',
+    weightingMode: 'none',
     noBonusOnFail: true,
     capWeightedGpa: false,
     defaultTargetLabel: 'A+',
     excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom'],
     bands: [
-      { label: 'A+', minPercent: 95, unweightedGpa: 4.3, color: '#059669', weightedByTrack: { ap: 4.8, preap: 4.55, dd: 4.3, cncc: 4.3 } },
-      { label: 'A',  minPercent: 90, unweightedGpa: 4.0, color: '#0D9488', weightedByTrack: { ap: 4.5, preap: 4.25, dd: 4.0, cncc: 4.0 } },
-      { label: 'A-', minPercent: 86, unweightedGpa: 3.7, color: '#0284C7', weightedByTrack: { ap: 4.2, preap: 3.95, dd: 3.7, cncc: 3.7 } },
-      { label: 'B+', minPercent: 82, unweightedGpa: 3.3, color: '#2563EB', weightedByTrack: { ap: 3.8, preap: 3.55, dd: 3.3, cncc: 3.3 } },
-      { label: 'B',  minPercent: 78, unweightedGpa: 3.0, color: '#4F46E5', weightedByTrack: { ap: 3.5, preap: 3.25, dd: 3.0, cncc: 3.0 } },
-      { label: 'B-', minPercent: 74, unweightedGpa: 2.7, color: '#7C3AED', weightedByTrack: { ap: 3.2, preap: 2.95, dd: 2.7, cncc: 2.7 } },
-      { label: 'C+', minPercent: 70, unweightedGpa: 2.3, color: '#D97706', weightedByTrack: { ap: 2.8, preap: 2.55, dd: 2.3, cncc: 2.3 } },
-      { label: 'C',  minPercent: 66, unweightedGpa: 2.0, color: '#EA580C', weightedByTrack: { ap: 2.5, preap: 2.25, dd: 2.0, cncc: 2.0 } },
-      { label: 'C-', minPercent: 60, unweightedGpa: 1.7, color: '#E11D48', weightedByTrack: { ap: 2.2, preap: 1.95, dd: 1.7, cncc: 1.7 } },
-      { label: 'F',  minPercent: 0,  unweightedGpa: 0.0, color: '#DC2626', weightedByTrack: { ap: 0.0, preap: 0.0,  dd: 0.0, cncc: 0.0 } },
+      { label: 'A+', minPercent: 95, unweightedGpa: 4.3,  color: '#059669', weightedByTrack: { ap: 4.3,  preap: 4.3,  dd: 4.3,  cncc: 4.3  } },
+      { label: 'A',  minPercent: 90, unweightedGpa: 4.0,  color: '#0D9488', weightedByTrack: { ap: 4.0,  preap: 4.0,  dd: 4.0,  cncc: 4.0  } },
+      { label: 'A-', minPercent: 85, unweightedGpa: 3.75, color: '#0284C7', weightedByTrack: { ap: 3.75, preap: 3.75, dd: 3.75, cncc: 3.75 } },
+      { label: 'B',  minPercent: 80, unweightedGpa: 3.5,  color: '#2563EB', weightedByTrack: { ap: 3.5,  preap: 3.5,  dd: 3.5,  cncc: 3.5  } },
+      { label: 'C',  minPercent: 70, unweightedGpa: 3.0,  color: '#D97706', weightedByTrack: { ap: 3.0,  preap: 3.0,  dd: 3.0,  cncc: 3.0  } },
+      { label: 'D',  minPercent: 60, unweightedGpa: 2.0,  color: '#EA580C', weightedByTrack: { ap: 2.0,  preap: 2.0,  dd: 2.0,  cncc: 2.0  } },
+      { label: 'F',  minPercent: 0,  unweightedGpa: 0.0,  color: '#DC2626', weightedByTrack: { ap: 0.0,  preap: 0.0,  dd: 0.0,  cncc: 0.0  } },
     ],
     tracks: {
-      ap:    { label: 'AP',    bonus: 0.5,  defaultCredits: 1.0, includeInGpa: true, color: '#0D9488' },
-      preap: { label: 'PreAP', bonus: 0.25, defaultCredits: 1.0, includeInGpa: true, color: '#2563EB' },
-      dd:    { label: 'DD',    bonus: 0,    defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
-      cncc:  { label: 'CNCC',  bonus: 0,    defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
+      ap:    { label: 'AP',    bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#0D9488' },
+      preap: { label: 'PreAP', bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#2563EB' },
+      dd:    { label: 'DD',    bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
+      cncc:  { label: 'CNCC',  bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
   },
   us_40: {
     name: '美高标准 4.0',
     maxGpa: 4.0,
     rounding: 'round',
+    roundToIntegerAtHalf: false,
     precision: 2,
     gpaPrecision: 3,
     weightingMode: 'additive',
@@ -83,6 +82,7 @@ export const GPA_RULE_TEMPLATES = {
     name: '独立加权表范例',
     maxGpa: 5.0,
     rounding: 'round',
+    roundToIntegerAtHalf: false,
     precision: 2,
     gpaPrecision: 3,
     weightingMode: 'table',
@@ -113,6 +113,7 @@ export const GPA_RULE_TEMPLATES = {
     name: '空白填空模板（按官方手册填）',
     maxGpa: null,
     rounding: 'round',
+    roundToIntegerAtHalf: false,
     precision: 2,
     gpaPrecision: 3,
     weightingMode: 'additive',
@@ -215,11 +216,11 @@ export const BNDS_AP_NEWUI_PROFILE = {
     if (/Pre[- ]?AP/i.test(displayName)) {
       track = 'preap';
       trackLabel = 'PreAP';
-      defaultBonus = 0.25;
+      defaultBonus = 0;
     } else if (/^AP/i.test(code) || /\bAP\s+/i.test(displayName)) {
       track = 'ap';
       trackLabel = 'AP';
-      defaultBonus = 0.5;
+      defaultBonus = 0;
     } else if (/^DD/i.test(code)) {
       track = 'dd';
       trackLabel = 'DD';

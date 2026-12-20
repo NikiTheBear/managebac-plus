@@ -119,9 +119,10 @@ export function adaptLegacyScale(settingsOrRules) {
     name: raw.name || '',
     maxGpa: toNum(raw.maxGpa, null),
     rounding: raw.rounding === 'truncate' ? 'truncate' : 'round',
+    roundToIntegerAtHalf: Boolean(raw.roundToIntegerAtHalf),
     precision: toNum(raw.precision, 2) === 3 ? 3 : 2,
     gpaPrecision: toNum(raw.gpaPrecision, 3) === 2 ? 2 : 3,
-    weightingMode: raw.weightingMode === 'table' ? 'table' : 'additive',
+    weightingMode: ['none', 'additive', 'table'].includes(raw.weightingMode) ? raw.weightingMode : 'additive',
     noBonusOnFail: raw.noBonusOnFail !== false,
     capWeightedGpa: Boolean(raw.capWeightedGpa),
     defaultTargetLabel: raw.defaultTargetLabel || 'A+',
@@ -155,6 +156,15 @@ export function isRulesConfigured(gpaRules) {
   };
 }
 
+export function effectiveBandThreshold(minPercent, gpaRules) {
+  const m = toNum(minPercent, null);
+  if (m === null) return null;
+  if (gpaRules?.roundToIntegerAtHalf && m > 0) {
+    return roundTo(m - 0.5, 2);
+  }
+  return m;
+}
+
 export function getSortedBands(gpaRules) {
   const rules = adaptLegacyScale(gpaRules);
   if (!rules) return [];
@@ -168,10 +178,12 @@ export function scoreToBand(percent, gpaRules) {
   const p = toNum(percent, null);
   const emptyBand = { label: '—', minPercent: null, min: null, unweightedGpa: null, gpa: null, color: '#94A3B8', weightedByTrack: null };
   if (p === null) return emptyBand;
-  const bands = getSortedBands(gpaRules);
+  const rules = adaptLegacyScale(gpaRules);
+  const bands = getSortedBands(rules);
   if (bands.length === 0) return emptyBand;
+  const evalPct = rules?.roundToIntegerAtHalf ? Math.floor(p + 0.5 + 1e-9) : p;
   for (const b of bands) {
-    if (p >= b.minPercent - 1e-6) return { ...b };
+    if (evalPct >= b.minPercent - 1e-6) return { ...b };
   }
   return { ...bands[bands.length - 1] };
 }
@@ -185,15 +197,17 @@ export function bandByLabel(label, gpaRules) {
 export function nextBandAbove(percent, gpaRules) {
   const p = toNum(percent, null);
   if (p === null) return null;
-  const asc = getSortedBands(gpaRules).reverse();
+  const rules = adaptLegacyScale(gpaRules);
+  const asc = getSortedBands(rules).reverse();
   for (const b of asc) {
-    if (b.minPercent > p + 0.005) return b;
+    const threshold = effectiveBandThreshold(b.minPercent, rules);
+    if (threshold !== null && threshold > p + 0.005) return b;
   }
   return null;
 }
 
 /**
- * 计算单档位在指定轨道下的加权绩点
+ * 计算单档位在指定轨道下的加权绩点（weightingMode === 'none' 时恒等于未加权绩点）
  */
 export function computeWeightedPoint(band, track, gpaRules, customBonus = null) {
   if (!band) return null;
@@ -207,6 +221,10 @@ export function computeWeightedPoint(band, track, gpaRules, customBonus = null) 
   const maxGpa = toNum(rules?.maxGpa, null);
   const gpaPrecision = toNum(rules?.gpaPrecision, 3);
   const rounding = rules?.rounding || 'round';
+
+  if (mode === 'none') {
+    return roundWithMode(unweighted, gpaPrecision, rounding);
+  }
 
   let point;
   if (mode === 'table') {
@@ -301,13 +319,16 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const override = settings.courseOverrides?.[course.id] || {};
   const cats = normalizeCategories(course.categories, override.categories);
 
+  const isUnweightedMode = rules?.weightingMode === 'none';
   const track = override.track || course.track || 'cncc';
   const trackCfg = rules?.tracks?.[track] || {};
   const credits = toNum(override.credits, toNum(course.credits, toNum(trackCfg.defaultCredits, 1))) || 1;
-  const defaultBonus = toNum(trackCfg.bonus, toNum(course.defaultBonus, 0));
-  const customBonus = override.bonus !== undefined && override.bonus !== null && override.bonus !== ''
-    ? toNum(override.bonus, null)
-    : null;
+  const defaultBonus = isUnweightedMode ? 0 : toNum(trackCfg.bonus, toNum(course.defaultBonus, 0));
+  const customBonus = isUnweightedMode
+    ? 0
+    : (override.bonus !== undefined && override.bonus !== null && override.bonus !== ''
+      ? toNum(override.bonus, null)
+      : null);
   const bonus = customBonus !== null ? customBonus : defaultBonus;
 
   const excludedByPattern = matchesExcludePatterns(course, rules);
@@ -469,12 +490,13 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     ? roundWithMode(weightedPoint - unweightedPoint, gpaPrecision, rounding)
     : null;
 
-  // 为所有等级计算「期末至少要考多少分」反推矩阵
+  // 为所有等级计算「期末至少要考多少分」反推矩阵（支持 .5 四舍五入实际过线）
   const targetMatrix = getSortedBands(rules)
     .filter((b) => b.minPercent > 0)
     .map((band) => {
+      const effThreshold = effectiveBandThreshold(band.minPercent, rules);
       const req = solveRequiredFinal({
-        targetPercent: band.minPercent,
+        targetPercent: effThreshold,
         preFinalContribution,
         finalWeight: normalizedFinalWeight,
         currentPercent,
@@ -485,6 +507,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
         label: band.label,
         min: band.minPercent,
         minPercent: band.minPercent,
+        effectiveThreshold: effThreshold,
         gpa: band.unweightedGpa,
         unweightedGpa: band.unweightedGpa,
         weightedByTrack: band.weightedByTrack,
@@ -497,7 +520,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const targetBand = bandByLabel(targetLabel, rules) || sortedBands[0] || null;
   const reqForTarget = targetBand
     ? solveRequiredFinal({
-      targetPercent: targetBand.minPercent,
+      targetPercent: effectiveBandThreshold(targetBand.minPercent, rules),
       preFinalContribution,
       finalWeight: normalizedFinalWeight,
       currentPercent,
@@ -508,7 +531,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
 
   const nextBand = nextBandAbove(currentPercent, rules);
   const gapToNext = nextBand && currentPercent !== null
-    ? roundWithMode(nextBand.minPercent - currentPercent, precision, rounding)
+    ? roundWithMode(effectiveBandThreshold(nextBand.minPercent, rules) - currentPercent, precision, rounding)
     : null;
 
   return {
@@ -516,6 +539,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     track,
     credits,
     bonus,
+    isUnweightedMode,
     includeInGpa,
     targetLabel,
     categories: detailedCategories,
@@ -599,9 +623,14 @@ export function evaluatePortfolio(courses = [], settings = {}, simulations = {})
     totalCredits += r.credits;
   }
 
+  const isUnweightedMode = rules?.weightingMode === 'none';
   const unweightedGpa = totalCredits > 0 ? roundWithMode(unweightedSum / totalCredits, gpaPrecision, rounding) : null;
-  const weightedGpa = totalCredits > 0 ? roundWithMode(weightedSum / totalCredits, gpaPrecision, rounding) : null;
-  const primaryGpa = settings.useWeightedGpa !== false ? weightedGpa : unweightedGpa;
+  const weightedGpa = isUnweightedMode
+    ? unweightedGpa
+    : (totalCredits > 0 ? roundWithMode(weightedSum / totalCredits, gpaPrecision, rounding) : null);
+  const primaryGpa = isUnweightedMode
+    ? unweightedGpa
+    : (settings.useWeightedGpa !== false ? weightedGpa : unweightedGpa);
   const gpaGap = primaryGpa !== null && targetGpa !== null ? roundWithMode(targetGpa - primaryGpa, gpaPrecision, rounding) : null;
 
   // 找出最划算冲刺的科目（距上一档边界最近 & 理论可达）
@@ -609,7 +638,7 @@ export function evaluatePortfolio(courses = [], settings = {}, simulations = {})
     .filter((r) => r.includeInGpa && r.nextBand && r.gapToNext !== null)
     .map((r) => {
       const req = solveRequiredFinal({
-        targetPercent: r.nextBand.minPercent,
+        targetPercent: effectiveBandThreshold(r.nextBand.minPercent, rules),
         preFinalContribution: r.preFinalContribution,
         finalWeight: r.finalWeight,
         currentPercent: r.currentPercent,
@@ -642,6 +671,7 @@ export function evaluatePortfolio(courses = [], settings = {}, simulations = {})
     unweightedGpa,
     weightedGpa,
     primaryGpa,
+    isUnweightedMode,
     targetGpa,
     gpaGap,
     opportunities,

@@ -64,7 +64,7 @@ const EVENT_TYPE_LABELS = {
 
 const TPL_META = [
   { key: 'blank_custom', title: '空白填空模板', desc: '全部留空，严格按学校手册逐项填写' },
-  { key: 'bnds_ref_43', title: 'BNDS 4.3 参考', desc: '含 A+ 满绩 4.3 · 累加加分参考' },
+  { key: 'bnds_ref_43', title: 'BNDS 官方 4.3 (无加权 · .5进位)', desc: 'A+ 95=4.3 / A 90=4.0 / A- 85=3.75 / B 80=3.5 / C 70=3.0 / D 60=2.0' },
   { key: 'us_40', title: '美高标准 4.0', desc: 'AP +1.0 / PreAP +0.5 · 经典 4.0' },
   { key: 'table_example', title: '独立加权表范例', desc: '每档位独立配置各轨道加权绩点' },
 ];
@@ -475,10 +475,32 @@ function renderGpaTab(el) {
     : null;
   const hasOverride = Boolean(settings.courseOverrides?.[cid] && Object.keys(settings.courseOverrides[cid]).length > 0);
 
+  const avgPctIncluded = (() => {
+    const vals = portfolio.results
+      .filter((r) => r.includeInGpa && r.effectivePercent !== null)
+      .map((r) => r.effectivePercent);
+    return vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+  })();
+
   el.innerHTML = `
     <div class="stack">
       <!-- Top KPI Strip -->
       <div class="kpi-row">
+        ${portfolio.isUnweightedMode ? `
+        <div class="kpi">
+          <div class="kpi-l">
+            <span>当前 GPA</span>
+            <span class="pill pill-accent">无加权</span>
+          </div>
+          <div class="kpi-v">${rulesOk ? fmtGpa(portfolio.unweightedGpa, rules) : '—'}</div>
+          <div class="kpi-sub">${rulesOk ? `${portfolio.totalCredits} 学分 · 满绩 ${rules?.maxGpa ?? '—'}${rules?.roundToIntegerAtHalf ? ' · .5 进位' : ''}` : '规则未完整，暂仅显示百分比'}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-l"><span>平均百分制</span></div>
+          <div class="kpi-v">${avgPctIncluded !== null ? fmtPct(avgPctIncluded, rules) : '—'}</div>
+          <div class="kpi-sub">已计入 ${portfolio.results.filter((r) => r.includeInGpa).length} 门课程均分</div>
+        </div>
+        ` : `
         <div class="kpi">
           <div class="kpi-l">
             <span>加权 GPA</span>
@@ -495,6 +517,7 @@ function renderGpaTab(el) {
           <div class="kpi-v">${rulesOk ? fmtGpa(portfolio.unweightedGpa, rules) : '—'}</div>
           <div class="kpi-sub">满绩 ${rules?.maxGpa ?? '未设'} · ${rules?.rounding === 'truncate' ? '截断' : '四舍五入'}</div>
         </div>
+        `}
         <div class="kpi">
           <div class="kpi-l"><span>目标 GPA 差距</span><span class="muted">目标 ${fmtInputVal(portfolio.targetGpa)}</span></div>
           <div class="kpi-v">${rulesOk && portfolio.gpaGap !== null ? (portfolio.gpaGap <= 0 ? '已达标' : `-${fmtGpa(Math.abs(portfolio.gpaGap), rules)}`) : '—'}</div>
@@ -583,7 +606,7 @@ function renderGpaTab(el) {
             <label class="inline-field">学分
               <input type="number" id="co-credits" step="0.5" min="0.25" max="10" value="${active.credits}" style="width:60px;" />
             </label>
-            ${rules?.weightingMode !== 'table' ? `
+            ${rules?.weightingMode !== 'table' && rules?.weightingMode !== 'none' ? `
               <label class="inline-field">加权 +
                 <input type="number" id="co-bonus" step="0.05" min="0" max="2" value="${active.bonus}" style="width:60px;" />
               </label>
@@ -767,7 +790,7 @@ function renderGpaTab(el) {
                       return `
                         <tr class="clickable ${row.label === active.targetLabel ? 'hl-row' : ''}" data-jump-req="${row.requiredPercent ?? ''}" title="点击将滑块定位到该分数">
                           <td><strong>${esc(row.label)}</strong></td>
-                          <td class="num">${row.minPercent}%</td>
+                          <td class="num">${row.minPercent}%${rules?.roundToIntegerAtHalf && row.effectiveThreshold !== null && row.effectiveThreshold !== row.minPercent ? ` <span class="muted">(≥${row.effectiveThreshold}%)</span>` : ''}</td>
                           <td class="num"><strong>${fmtReq(row, rules)}</strong></td>
                           <td><span class="meter"><i style="width:${meterPct}%;background:${color};"></i></span></td>
                           <td><span class="pill ${sCls}">${sTxt}</span></td>
@@ -967,7 +990,20 @@ function renderGpaTab(el) {
       ? nextPort.unweightedGpa - portfolio.unweightedGpa
       : null;
 
-    metrics.innerHTML = `
+    metrics.innerHTML = portfolio.isUnweightedMode
+      ? `
+      <div class="sim-tile">
+        <div class="sim-tile-l">预测本课总评</div>
+        <div class="sim-tile-v">${fmtPct(projected, rules)}</div>
+        <div class="sim-tile-sub" style="color:${band.color};font-weight:700;">等级 ${esc(band.label || '—')}</div>
+      </div>
+      <div class="sim-tile" style="grid-column:span 2;">
+        <div class="sim-tile-l">预测总 GPA（无加权）</div>
+        <div class="sim-tile-v">${rulesOk ? fmtGpa(nextPort.unweightedGpa, rules) : '—'}</div>
+        <div class="sim-tile-sub" style="color:${uwDelta >= 0 ? 'var(--positive)' : 'var(--danger)'}">${rulesOk && uwDelta !== null ? fmtDeltaGpa(uwDelta, rules) : '需先配置规则'}</div>
+      </div>
+      `
+      : `
       <div class="sim-tile">
         <div class="sim-tile-l">预测本课总评</div>
         <div class="sim-tile-v">${fmtPct(projected, rules)}</div>
@@ -983,7 +1019,7 @@ function renderGpaTab(el) {
         <div class="sim-tile-v">${rulesOk ? fmtGpa(nextPort.unweightedGpa, rules) : '—'}</div>
         <div class="sim-tile-sub" style="color:${uwDelta >= 0 ? 'var(--positive)' : 'var(--danger)'}">${rulesOk && uwDelta !== null ? fmtDeltaGpa(uwDelta, rules) : '需先配置规则'}</div>
       </div>
-    `;
+      `;
   };
   updatePreview();
   slider?.addEventListener('input', updatePreview);
@@ -1471,6 +1507,11 @@ function updateRulesSandboxDom() {
       ? `<span class="pill pill-positive">已就绪（${draftStatus.validBandsCount} 档）</span>`
       : `<span class="pill pill-warn">待补全（还差 ${draftStatus.missingCount} 项）</span>`;
   }
+  const uwWrap = bar.querySelector('#sb-uw-wrap');
+  const wWrap = bar.querySelector('#sb-w-wrap');
+  const isNoneDraft = ui.rulesDraft?.weightingMode === 'none';
+  if (uwWrap) uwWrap.querySelector('.sb-l').textContent = isNoneDraft ? '预览 GPA（无加权）' : '试算未加权 GPA';
+  if (wWrap) wWrap.classList.toggle('hidden', isNoneDraft);
   if (uwEl) {
     uwEl.innerHTML = `${draftStatus.configured ? fmtGpa(draftPort.unweightedGpa, ui.rulesDraft) : '—'}${uwDelta !== null ? `<span class="sb-delta" style="color:${uwDelta >= 0 ? 'var(--positive)' : 'var(--danger)'}">${fmtDeltaGpa(uwDelta, ui.rulesDraft)}</span>` : ''}`;
   }
@@ -1490,6 +1531,7 @@ function renderGpaRulesTab(el) {
   const templates = appState.gpaRuleTemplates || {};
   const courses = appState.dataset.courses || [];
   const settings = appState.settings;
+  const isNone = draft.weightingMode === 'none';
   const isTable = draft.weightingMode === 'table';
 
   const bandRows = Array.isArray(draft.bands) ? draft.bands : [];
@@ -1564,10 +1606,11 @@ function renderGpaRulesTab(el) {
             <input type="text" id="gr-default-label" value="${esc(draft.defaultTargetLabel || '')}" placeholder="如 A+ 或 A" />
           </div>
         </div>
-        <div class="row" style="margin-top:14px;gap:18px;">
-          <label class="inline-field"><input type="checkbox" id="gr-use-weighted" ${ui.rulesUseWeighted ? 'checked' : ''} /> 首页默认主显加权 GPA</label>
-          <label class="inline-field"><input type="checkbox" id="gr-no-bonus-fail" ${draft.noBonusOnFail !== false ? 'checked' : ''} /> 不及格 (0.0) 不加权</label>
-          <label class="inline-field"><input type="checkbox" id="gr-cap-weighted" ${draft.capWeightedGpa ? 'checked' : ''} /> 加权绩点封顶（不超过 maxGpa）</label>
+        <div class="row" style="margin-top:14px;gap:18px;flex-wrap:wrap;">
+          <label class="inline-field"><input type="checkbox" id="gr-round-half" ${draft.roundToIntegerAtHalf ? 'checked' : ''} /> 小数点后一位 .5 四舍五入定级（如 94.5% → 95% 记为 A+）</label>
+          ${!isNone ? `<label class="inline-field"><input type="checkbox" id="gr-use-weighted" ${ui.rulesUseWeighted ? 'checked' : ''} /> 首页默认主显加权 GPA</label>` : ''}
+          ${!isNone ? `<label class="inline-field"><input type="checkbox" id="gr-no-bonus-fail" ${draft.noBonusOnFail !== false ? 'checked' : ''} /> 不及格 (0.0) 不加权</label>` : ''}
+          ${!isNone ? `<label class="inline-field"><input type="checkbox" id="gr-cap-weighted" ${draft.capWeightedGpa ? 'checked' : ''} /> 加权绩点封顶（不超过 maxGpa）</label>` : ''}
         </div>
       </div>
 
@@ -1576,16 +1619,19 @@ function renderGpaRulesTab(el) {
         <div class="card-head">
           <div>
             <h2 class="card-title">2. 加权模式</h2>
-            <div class="muted">${isTable ? '当前为「独立加权表制」：下方等级边界表将展开 AP / PreAP / DD / CNCC 四列独立绩点。' : '当前为「累加加分制」：课程加权绩点 = 未加权绩点 + 轨道加分。'}</div>
+            <div class="muted">${isNone ? '当前为无加权模式，所有课程统一按等级表换算 GPA。' : (isTable ? '当前为「独立加权表制」：下方等级边界表将展开 AP / PreAP / DD / CNCC 四列独立绩点。' : '当前为「累加加分制」：课程加权绩点 = 未加权绩点 + 轨道加分。')}</div>
           </div>
           <div class="seg" role="tablist">
-            <button data-wm="additive" class="${!isTable ? 'active' : ''}" type="button">累加加分制</button>
+            <button data-wm="none" class="${isNone ? 'active' : ''}" type="button">无加权</button>
+            <button data-wm="additive" class="${draft.weightingMode === 'additive' ? 'active' : ''}" type="button">累加加分制</button>
             <button data-wm="table" class="${isTable ? 'active' : ''}" type="button">独立加权表制</button>
           </div>
         </div>
-        ${isTable
-          ? '<div class="muted">提示：独立加权表制下，若某轨道在某档位留空，引擎会回退使用该行的未加权绩点。请在下方表格逐行填写各轨道绩点。</div>'
-          : `<div class="track-rule-grid">
+        ${isNone
+          ? '<div class="muted">所有 AP / PreAP / DD / CNCC 课程均不额外加分，统一按下方等级绩点表计算。</div>'
+          : (isTable
+            ? '<div class="muted">提示：独立加权表制下，若某轨道在某档位留空，引擎会回退使用该行的未加权绩点。请在下方表格逐行填写各轨道绩点。</div>'
+            : `<div class="track-rule-grid">
               ${TRACK_KEYS.map((tk) => {
                 const tr = trackMap[tk] || { label: TRACK_LABELS[tk], bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#64748b' };
                 return `
@@ -1605,7 +1651,7 @@ function renderGpaRulesTab(el) {
                   </div>
                 `;
               }).join('')}
-            </div>`}
+            </div>`)}
       </div>
 
       <!-- Section 3: Editable Grade Bands Table -->
@@ -1708,11 +1754,11 @@ function renderGpaRulesTab(el) {
             <span class="sb-l">规则完整度</span>
             <div id="sb-status" style="margin-top:4px;"></div>
           </div>
-          <div class="sb-item">
-            <span class="sb-l">试算未加权 GPA</span>
+          <div class="sb-item" id="sb-uw-wrap">
+            <span class="sb-l">${isNone ? '预览 GPA（无加权）' : '试算未加权 GPA'}</span>
             <div class="sb-v" id="sb-uw">—</div>
           </div>
-          <div class="sb-item">
+          <div class="sb-item ${isNone ? 'hidden' : ''}" id="sb-w-wrap">
             <span class="sb-l">试算加权 GPA</span>
             <div class="sb-v" id="sb-w">—</div>
           </div>
@@ -1784,6 +1830,7 @@ function renderGpaRulesTab(el) {
   el.querySelector('#gr-prec')?.addEventListener('change', (e) => { draft.precision = Number(e.target.value); markDirty(); });
   el.querySelector('#gr-gpaprec')?.addEventListener('change', (e) => { draft.gpaPrecision = Number(e.target.value); markDirty(); });
   el.querySelector('#gr-default-label')?.addEventListener('input', (e) => { draft.defaultTargetLabel = e.target.value.trim(); markDirty(); });
+  el.querySelector('#gr-round-half')?.addEventListener('change', (e) => { draft.roundToIntegerAtHalf = e.target.checked; markDirty(); });
   el.querySelector('#gr-use-weighted')?.addEventListener('change', (e) => { ui.rulesUseWeighted = e.target.checked; markDirty(); });
   el.querySelector('#gr-no-bonus-fail')?.addEventListener('change', (e) => { draft.noBonusOnFail = e.target.checked; markDirty(); });
   el.querySelector('#gr-cap-weighted')?.addEventListener('change', (e) => { draft.capWeightedGpa = e.target.checked; markDirty(); });
@@ -1791,7 +1838,8 @@ function renderGpaRulesTab(el) {
   // Weighting mode switch
   el.querySelectorAll('[data-wm]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      draft.weightingMode = btn.dataset.wm === 'table' ? 'table' : 'additive';
+      draft.weightingMode = ['none', 'additive', 'table'].includes(btn.dataset.wm) ? btn.dataset.wm : 'none';
+      if (draft.weightingMode === 'none') ui.rulesUseWeighted = false;
       ui.rulesDirty = true;
       renderGpaRulesTab(el);
     });

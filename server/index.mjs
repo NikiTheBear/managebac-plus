@@ -157,6 +157,7 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
           courseCount: (st.dataset.courses || []).length,
           taskCount: (st.dataset.tasks || []).length,
           syncedAt: st.dataset.syncedAt,
+          weightingMode: st.settings.gpaRules?.weightingMode || 'none',
           lastSyncReport: st.lastSyncReport || null,
         });
       }

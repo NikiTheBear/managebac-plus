@@ -1011,7 +1011,7 @@ function collectCurrentPage() {
 let isSyncing = false;
 
 /** 一键全量抓取全部课程的 /core_tasks（含 turbo-frame / 内嵌 JSON / 后台标签页补全）并推送到本地网页 */
-async function syncFullAccount({ silent = false } = {}) {
+async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
   if (isSyncing) return { ok: false, reason: 'already_syncing' };
   isSyncing = true;
   updatePillState(silent ? '自动同步...' : '同步中...');
@@ -1145,7 +1145,7 @@ async function syncFullAccount({ silent = false } = {}) {
     let finalMode = 'fetch';
     let finalRes;
 
-    if (missingCourses.length > 0) {
+    if (allowBgSweep && missingCourses.length > 0) {
       // 先静默推送快抓结果，防止用户提前关闭页面丢失数据
       const fastPayload = buildPayload('fetch');
       await sendBg({ type: 'PUSH_SYNC', payload: fastPayload, silent: true });
@@ -1362,8 +1362,13 @@ function mountPill() {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'RUN_FULL_SYNC') {
-    syncFullAccount({ silent: Boolean(msg.silent) }).then(sendResponse);
+    syncFullAccount({ silent: Boolean(msg.silent), allowBgSweep: msg.allowBgSweep !== false }).then(sendResponse);
     return true;
+  }
+  if (msg?.type === 'AUTO_SYNC_CONFIG_UPDATED') {
+    scheduleLiveAutoSync(Boolean(msg.enabled), Number(msg.intervalSeconds) || 60);
+    sendResponse({ ok: true });
+    return false;
   }
   if (msg?.type === 'RUN_DIAGNOSTIC') {
     sendResponse({ ok: true, report: buildDiagnostic(document, location.href) });
@@ -1408,14 +1413,32 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-// 非后台补全标签页时：挂载极简胶囊、检查是否需要自动全量同步、监听 SPA/Turbo 导航
+let autoSyncTimer = null;
+
+function scheduleLiveAutoSync(enabled, intervalSeconds) {
+  if (autoSyncTimer) {
+    clearInterval(autoSyncTimer);
+    autoSyncTimer = null;
+  }
+  if (!enabled || isBgSweepTab()) return;
+  const ms = Math.max(30, Number(intervalSeconds) || 60) * 1000;
+  autoSyncTimer = setInterval(() => {
+    if (isBgSweepTab() || isSyncing) return;
+    syncFullAccount({ silent: true, allowBgSweep: false }).catch(() => {});
+  }, ms);
+}
+
+// 非后台补全标签页时：挂载极简胶囊、启动 30s/60s 自动全量同步、监听 SPA/Turbo 导航
 if (!isBgSweepTab()) {
   mountPill();
   setTimeout(async () => {
     try {
       const check = await sendBg({ type: 'SHOULD_AUTO_SYNC' });
+      const enabled = check?.enabled !== false;
+      const intervalSec = Number(check?.intervalSeconds) || 60;
+      scheduleLiveAutoSync(enabled, intervalSec);
       if (check?.shouldSync) {
-        await syncFullAccount({ silent: true });
+        await syncFullAccount({ silent: true, allowBgSweep: true });
         return;
       }
     } catch { /* fallback to lightweight incremental sync */ }

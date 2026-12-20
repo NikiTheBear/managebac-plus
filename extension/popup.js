@@ -39,6 +39,14 @@ async function refresh() {
   const report = res?.local?.mbp_last_sync_report || last.syncReport || null;
   const totalCourses = res?.health?.courseCount ?? report?.totalCourses ?? last.courseCount ?? 0;
 
+  const isNone = res?.health?.weightingMode === 'none';
+  const wBox = document.getElementById('stat-w-box');
+  const uLbl = document.getElementById('gpa-u-label');
+  const statsRow = document.getElementById('stats-row');
+  if (wBox) wBox.classList.toggle('hidden', isNone);
+  if (statsRow) statsRow.style.gridTemplateColumns = isNone ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)';
+  if (uLbl) uLbl.textContent = isNone ? '当前 GPA' : '未加权 GPA';
+
   document.getElementById('gpa-w').textContent = last.weightedGpa != null ? Number(last.weightedGpa).toFixed(2) : '—';
   document.getElementById('gpa-u').textContent = last.unweightedGpa != null ? Number(last.unweightedGpa).toFixed(2) : '—';
   document.getElementById('course-cnt').textContent = String(totalCourses);
@@ -63,7 +71,11 @@ async function refresh() {
     const chk = document.getElementById('auto-sync-enabled');
     const sel = document.getElementById('auto-sync-interval');
     if (chk) chk.checked = res.autoSync.enabled !== false;
-    if (sel) sel.value = String(res.autoSync.intervalMinutes || 15);
+    if (sel) {
+      const sec = String(res.autoSync.intervalSeconds || 60);
+      if (Array.from(sel.options).some((o) => o.value === sec)) sel.value = sec;
+      else sel.value = '60';
+    }
   }
 
   if (!online) {
@@ -73,31 +85,14 @@ async function refresh() {
 
 document.getElementById('auto-sync-enabled')?.addEventListener('change', async (e) => {
   await send({ type: 'SET_AUTO_SYNC', enabled: e.target.checked });
-  showMsg(e.target.checked ? '已开启自动同步（打开 MB 或定时静默同步）' : '已暂停自动同步');
+  showMsg(e.target.checked ? '已开启自动同步（打开 MB 后按周期静默同步）' : '已暂停自动同步');
 });
 
 document.getElementById('auto-sync-interval')?.addEventListener('change', async (e) => {
-  const mins = Number(e.target.value) || 15;
-  await send({ type: 'SET_AUTO_SYNC', intervalMinutes: mins });
-  showMsg(`自动同步周期已设为每 ${mins} 分钟`);
-});
-
-document.getElementById('btn-sync').addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  btn.textContent = '同步中...';
-  const res = await send({ type: 'TRIGGER_SYNC' });
-  btn.disabled = false;
-  btn.textContent = '一键同步全部课程';
-  if (res.ok) {
-    const catInfo = res.coursesWithCategories != null ? `（${res.coursesWithCategories} 门含分类均分）` : '';
-    showMsg(`同步完成：${res.courseCount || 0} 门课${catInfo}、${res.taskCount || 0} 个任务。`);
-  } else if (res.reason === 'server_offline') {
-    showMsg('已抓到数据并缓存在本地！启动 npm start 后再点一次即可推送进网页数据库。');
-  } else {
-    showMsg(res.hint || '请先打开并登录 bnds.managebac.cn');
-  }
-  await refresh();
+  const secs = Number(e.target.value) || 60;
+  await send({ type: 'SET_AUTO_SYNC', intervalSeconds: secs });
+  const label = secs < 60 ? `${secs} 秒` : `${Math.round(secs / 60)} 分钟`;
+  showMsg(`自动同步周期已设为每 ${label}`);
 });
 
 document.getElementById('btn-open').addEventListener('click', () => {

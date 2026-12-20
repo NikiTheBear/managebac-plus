@@ -49,7 +49,7 @@ test('BNDS profile classifies AP / PreAP / DD / CNCC / PE accurately', () => {
   assert.equal(pe.includeInGpa, false);
 });
 
-test('GPA rule templates: additive, table, noBonusOnFail, cap, truncate, blank_custom, excludePatterns', () => {
+test('GPA rule templates: official BNDS unweighted 4.3 (.5 rounding), additive, table, blank_custom, excludePatterns', () => {
   const blankStatus = isRulesConfigured(GPA_RULE_TEMPLATES.blank_custom);
   assert.equal(blankStatus.configured, false);
   assert.equal(blankStatus.validBandsCount, 0);
@@ -58,18 +58,39 @@ test('GPA rule templates: additive, table, noBonusOnFail, cap, truncate, blank_c
   assert.equal(roundWithMode(94.999, 2, 'truncate'), 94.99);
   assert.equal(roundWithMode(94.999, 2, 'round'), 95);
 
+  // Official BNDS unweighted 4.3 with .5 half-up integer rounding
+  const bnds = GPA_RULE_TEMPLATES.bnds_ref_43;
+  assert.equal(bnds.weightingMode, 'none');
+  assert.equal(bnds.roundToIntegerAtHalf, true);
+  assert.equal(scoreToBand(94.5, bnds).label, 'A+');
+  assert.equal(scoreToBand(94.5, bnds).unweightedGpa, 4.3);
+  assert.equal(scoreToBand(94.4, bnds).label, 'A');
+  assert.equal(scoreToBand(89.5, bnds).label, 'A');
+  assert.equal(scoreToBand(84.5, bnds).label, 'A-');
+  assert.equal(scoreToBand(84.5, bnds).unweightedGpa, 3.75);
+  assert.equal(scoreToBand(79.5, bnds).label, 'B');
+  assert.equal(scoreToBand(79.5, bnds).unweightedGpa, 3.5);
+  assert.equal(scoreToBand(69.5, bnds).label, 'C');
+  assert.equal(scoreToBand(69.5, bnds).unweightedGpa, 3.0);
+  assert.equal(scoreToBand(59.5, bnds).label, 'D');
+  assert.equal(scoreToBand(59.5, bnds).unweightedGpa, 2.0);
+  assert.equal(scoreToBand(59.4, bnds).label, 'F');
+  assert.equal(scoreToBand(59.4, bnds).unweightedGpa, 0.0);
+  assert.equal(computeWeightedPoint(scoreToBand(96, bnds), 'ap', bnds), 4.3);
+
+  // Additive mode (us_40) + noBonusOnFail + capWeightedGpa
   const addRules = {
-    ...structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43),
+    ...structuredClone(GPA_RULE_TEMPLATES.us_40),
     noBonusOnFail: true,
     capWeightedGpa: false,
   };
-  const aPlus = scoreToBand(96, addRules);
+  const aPlus = scoreToBand(98, addRules);
   const fBand = scoreToBand(50, addRules);
-  assert.equal(computeWeightedPoint(aPlus, 'ap', addRules), 4.8);
+  assert.equal(computeWeightedPoint(aPlus, 'ap', addRules), 5.0);
   assert.equal(computeWeightedPoint(fBand, 'ap', addRules), 0);
 
-  const cappedRules = { ...addRules, capWeightedGpa: true, maxGpa: 4.3 };
-  assert.equal(computeWeightedPoint(aPlus, 'ap', cappedRules), 4.3);
+  const cappedRules = { ...addRules, capWeightedGpa: true, maxGpa: 4.0 };
+  assert.equal(computeWeightedPoint(aPlus, 'ap', cappedRules), 4.0);
 
   const tblRules = structuredClone(GPA_RULE_TEMPLATES.table_example);
   const tblBand = scoreToBand(96, tblRules);
@@ -107,8 +128,10 @@ test('Task Category Averages infers missing weight, matches official average, an
   assert.equal(ev.finalCategoryName, 'Final Exam');
   assert.equal(ev.finalWeight, 20);
   assert.equal(ev.otherUngradedCats.length, 2);
+  // With .5 rounding, A+ threshold is 94.5%: (94.5 - 94.0*0.8) / 0.2 = 96.5%
   const reqAPlus = ev.targetMatrix.find((m) => m.label === 'A+');
-  assert.equal(reqAPlus.requiredPercent, 99);
+  assert.equal(reqAPlus.effectiveThreshold, 94.5);
+  assert.equal(reqAPlus.requiredPercent, 96.5);
   assert.equal(reqAPlus.status, 'stretch');
 
   const evHypo = evaluateCourse(
@@ -122,17 +145,25 @@ test('Task Category Averages infers missing weight, matches official average, an
   assert.ok(evHypo.reqForTarget.requiredPercent < reqAPlus.requiredPercent);
 });
 
-test('evaluatePortfolio excludes PE from GPA and computes weighted > unweighted', () => {
+test('evaluatePortfolio excludes PE from GPA and respects unweighted mode vs weighted mode', () => {
   const sample = createSamplePreviewDataset();
-  const port = evaluatePortfolio(sample.courses, {
+  const portBnds = evaluatePortfolio(sample.courses, {
     gpaRules: GPA_RULE_TEMPLATES.bnds_ref_43,
+    useWeightedGpa: false,
+    targetGpa: 4.3,
+  });
+  assert.equal(portBnds.totalCredits, 8);
+  assert.equal(portBnds.isUnweightedMode, true);
+  assert.equal(portBnds.weightedGpa, portBnds.unweightedGpa);
+  assert.ok(portBnds.opportunities.length > 0);
+  assert.equal(portBnds.rulesStatus.configured, true);
+
+  const portUs = evaluatePortfolio(sample.courses, {
+    gpaRules: GPA_RULE_TEMPLATES.us_40,
     useWeightedGpa: true,
     targetGpa: 4.3,
   });
-  assert.equal(port.totalCredits, 8);
-  assert.ok(port.weightedGpa > port.unweightedGpa);
-  assert.ok(port.opportunities.length > 0);
-  assert.equal(port.rulesStatus.configured, true);
+  assert.ok(portUs.weightedGpa > portUs.unweightedGpa);
 });
 
 test('diffSnapshots detects overall change, category graded, new grade, new comment and status change', () => {
