@@ -1,0 +1,85 @@
+/* ManageBac+ v0.2 极简页内胶囊（不破坏 ManageBac 原生布局） */
+
+#mbp2-pill {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 99990;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: #0f172a;
+  color: #f8fafc;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+#mbp2-pill:hover {
+  transform: translateY(-1px);
+  background: #0d9488;
+}
+
+#mbp2-menu {
+  position: fixed;
+  right: 20px;
+  bottom: 64px;
+  z-index: 99991;
+  width: 210px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(14px);
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mbp2-head {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  padding: 6px 8px 4px;
+  letter-spacing: 0.03em;
+}
+
+#mbp2-menu button {
+  border: none;
+  background: transparent;
+  color: #0f172a;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+#mbp2-menu button:hover {
+  background: #f1f5f9;
+  color: #0d9488;
+}
+
+/* 可选深色模式（不影响 fixed 胶囊与菜单） */
+html.mbp2-dark,
+html.mbp2-dark body {
+  background: #0c0d10 !important;
+}
+
+html.mbp2-dark body > *:not(#mbp2-pill):not(#mbp2-menu) {
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+html.mbp2-dark body > *:not(#mbp2-pill):not(#mbp2-menu) img,
+html.mbp2-dark body > *:not(#mbp2-pill):not(#mbp2-menu) video,
+html.mbp2-dark body > *:not(#mbp2-pill):not(#mbp2-menu) iframe {
+  filter: invert(1) hue-rotate(180deg);
+}

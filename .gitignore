@@ -1,0 +1,12 @@
+# Local synced student data (NEVER commit personal grades or schedules!)
+data/
+*.local.json
+
+# OS / Editor
+.DS_Store
+.vscode/
+*.log
+npm-debug.log*
+
+# Generated bundles inside extension (rebuilt via npm run build)
+node_modules/

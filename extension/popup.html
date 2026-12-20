@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ManageBac+</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="brand">
+        <div class="mark">M+</div>
+        <div>
+          <div class="title">ManageBac+</div>
+          <div class="sub">BNDS New UI Collector</div>
+        </div>
+      </div>
+      <span id="status-pill" class="pill">检测中</span>
+    </div>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="stat-l">加权 GPA</div>
+        <div class="stat-v" id="gpa-w">—</div>
+      </div>
+      <div class="stat">
+        <div class="stat-l">未加权 GPA</div>
+        <div class="stat-v" id="gpa-u">—</div>
+      </div>
+      <div class="stat">
+        <div class="stat-l">已同步课程</div>
+        <div class="stat-v" id="course-cnt">0</div>
+      </div>
+    </div>
+
+    <div id="msg" class="msg hidden"></div>
+
+    <div class="actions">
+      <button id="btn-sync" class="btn btn-primary">一键同步全部课程</button>
+      <button id="btn-open" class="btn">打开 Web 工作台</button>
+    </div>
+
+    <div class="foot" id="sync-foot">本地数据服务：http://127.0.0.1:4321</div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

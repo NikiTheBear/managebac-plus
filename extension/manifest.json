@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "ManageBac+ Collector",
+  "short_name": "MB+ Collector",
+  "version": "0.2.0",
+  "description": "ManageBac+ 轻量采集扩展：精准读取 BNDS New UI 课程、Task Category Averages 与作业，实时同步至本地 Web 工作台。",
+  "permissions": [
+    "storage",
+    "alarms",
+    "notifications",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://*.managebac.cn/*",
+    "http://127.0.0.1:4321/*",
+    "http://localhost:4321/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ManageBac+ Collector",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.managebac.cn/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
