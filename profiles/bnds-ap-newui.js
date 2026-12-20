@@ -29,7 +29,7 @@ export const GPA_RULE_TEMPLATES = {
     noBonusOnFail: true,
     capWeightedGpa: false,
     defaultTargetLabel: 'A+',
-    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom'],
+    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom', 'Self\\s*Study', 'Grade\\s*\\d+\\s*SS', 'Study\\s*Hall'],
     bands: [
       { label: 'A+', minPercent: 95, unweightedGpa: 4.3,  color: '#059669', weightedByTrack: { ap: 4.3,  preap: 4.3,  dd: 4.3,  cncc: 4.3  } },
       { label: 'A',  minPercent: 90, unweightedGpa: 4.0,  color: '#0D9488', weightedByTrack: { ap: 4.0,  preap: 4.0,  dd: 4.0,  cncc: 4.0  } },
@@ -57,7 +57,7 @@ export const GPA_RULE_TEMPLATES = {
     noBonusOnFail: true,
     capWeightedGpa: false,
     defaultTargetLabel: 'A',
-    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom'],
+    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom', 'Self\\s*Study', 'Grade\\s*\\d+\\s*SS', 'Study\\s*Hall'],
     bands: [
       { label: 'A+', minPercent: 97, unweightedGpa: 4.0, color: '#059669', weightedByTrack: { ap: 5.0, preap: 4.5, dd: 4.0, cncc: 4.0 } },
       { label: 'A',  minPercent: 93, unweightedGpa: 4.0, color: '#0D9488', weightedByTrack: { ap: 5.0, preap: 4.5, dd: 4.0, cncc: 4.0 } },
@@ -89,7 +89,7 @@ export const GPA_RULE_TEMPLATES = {
     noBonusOnFail: true,
     capWeightedGpa: false,
     defaultTargetLabel: 'A+',
-    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom'],
+    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom', 'Self\\s*Study', 'Grade\\s*\\d+\\s*SS', 'Study\\s*Hall'],
     bands: [
       { label: 'A+', minPercent: 95, unweightedGpa: 4.0, color: '#059669', weightedByTrack: { ap: 5.0, preap: 4.5,  dd: 4.0, cncc: 4.0 } },
       { label: 'A',  minPercent: 90, unweightedGpa: 4.0, color: '#0D9488', weightedByTrack: { ap: 4.8, preap: 4.3,  dd: 4.0, cncc: 4.0 } },
@@ -120,7 +120,7 @@ export const GPA_RULE_TEMPLATES = {
     noBonusOnFail: true,
     capWeightedGpa: false,
     defaultTargetLabel: 'A+',
-    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom'],
+    excludePatterns: ['\\bPE\\b', '体育', 'Advisory', 'Homeroom', 'Self\\s*Study', 'Grade\\s*\\d+\\s*SS', 'Study\\s*Hall'],
     bands: [
       { label: 'A+', minPercent: null, unweightedGpa: null, color: '#059669', weightedByTrack: { ap: null, preap: null, dd: null, cncc: null } },
       { label: 'A',  minPercent: null, unweightedGpa: null, color: '#0D9488', weightedByTrack: { ap: null, preap: null, dd: null, cncc: null } },
@@ -231,8 +231,8 @@ export const BNDS_AP_NEWUI_PROFILE = {
       defaultBonus = 0;
     }
 
-    // 体育默认保留显示但标记为可一键切换是否进 GPA
-    if (/\bPE\b|Physical Education|体育/i.test(displayName)) {
+    // 体育与自习课默认保留显示但标记为可一键切换是否进 GPA
+    if (/\bPE\b|Physical Education|体育|Self\s*Study|Grade\s*\d+\s*SS|Study\s*Hall/i.test(displayName)) {
       includeInGpa = false;
     }
 

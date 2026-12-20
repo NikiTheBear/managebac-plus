@@ -67,15 +67,18 @@ function parseMonthDayBadge(text, fallbackYear = new Date().getFullYear()) {
     jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
   };
   const s = clean(text);
-  let m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b/i.exec(s);
+  let m = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})\b/i.exec(s);
   if (m) {
     const mon = months[m[1].slice(0, 3).toLowerCase()];
     const day = Number(m[2]);
-    const now = new Date();
-    let yr = fallbackYear;
-    if (now.getMonth() >= 10 && mon <= 1) yr += 1;
-    else if (now.getMonth() <= 1 && mon >= 10) yr -= 1;
-    return new Date(yr, mon, day, 23, 59, 0).toISOString();
+    if (day >= 1 && day <= 31) {
+      const now = new Date();
+      const curMon = now.getMonth();
+      let yr = fallbackYear;
+      if (curMon >= 7 && mon <= 5) yr += 1;
+      else if (curMon <= 5 && mon >= 7) yr -= 1;
+      return new Date(yr, mon, day, 23, 59, 0).toISOString();
+    }
   }
   m = /\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/.exec(s);
   if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 23, 59, 0).toISOString();
@@ -719,17 +722,41 @@ function parseSemesterLabel(doc) {
 }
 
 /** 精准解析课程 Tasks 卡片与全校任务页（含可选教师评语 teacherComment） */
+const NON_TASK_LINK_RE = /^(tasks|all tasks|view all|new task|export|submit coursework|submit|view task|view submission|dropbox|edit|download|more)$/i;
+const DATE_BADGE_RE = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d{1,2}$/i;
+
+function taskRichness(t) {
+  return (
+    (t.score !== null && t.score !== undefined ? 8 : 0)
+    + (t.dueDate ? 4 : 0)
+    + (t.teacherComment ? 2 : 0)
+    + (t.categoryName ? 1 : 0)
+    + (t.status === 'missing' ? 1 : 0)
+  );
+}
+
 function parseCoreTasks(doc, origin, courseId = '', courseName = '') {
-  const map = new Map();
+  const byTid = new Map();
+  const byContent = new Map();
+  const nowMs = Date.now();
+  const nowDate = new Date(nowMs);
+  const todayStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
   const taskLinks = Array.from(doc.querySelectorAll('a[href*="/core_tasks/"], a[href*="/tasks/"]'));
   for (const link of taskLinks) {
     const href = link.getAttribute('href') || '';
     const title = getFullLabel(link);
-    if (!title || title.length < 2 || /^(tasks|all tasks|view all|new task|export)$/i.test(title)) continue;
+    const linkText = clean(link.textContent);
+    if (!title || title.length < 2 || NON_TASK_LINK_RE.test(title) || (linkText && NON_TASK_LINK_RE.test(linkText))) continue;
 
     let card = link.parentElement;
     for (let i = 0; i < 4 && card; i++) {
-      if (card.querySelectorAll('a[href*="/core_tasks/"], a[href*="/tasks/"]').length > 1) {
+      const siblingTaskLinks = Array.from(card.querySelectorAll('a[href*="/core_tasks/"], a[href*="/tasks/"]'))
+        .filter((a) => {
+          const t = getFullLabel(a);
+          const lt = clean(a.textContent);
+          return t && t.length >= 2 && !NON_TASK_LINK_RE.test(t) && !(lt && NON_TASK_LINK_RE.test(lt));
+        });
+      if (siblingTaskLinks.length > 1) {
         card = null;
         break;
       }
@@ -743,17 +770,29 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '') {
     const inferredCid = extractClassId(href) || courseId;
     const tid = extractTaskId(href) || hashId('task', `${inferredCid}|${title}`);
 
-    const tags = Array.from(container?.querySelectorAll('.badge, .label, .tag, [class*="badge"], [class*="pill"], [class*="chip"]') || [])
+    const rawTags = Array.from(container?.querySelectorAll('.badge, .label, .tag, [class*="badge"], [class*="pill"], [class*="chip"]') || [])
       .map((el) => getFullLabel(el))
       .filter((t) => t && t.length <= 60);
 
+    const dateBadgeTexts = rawTags.filter((t) => DATE_BADGE_RE.test(clean(t)));
+    const tags = rawTags.filter((t) => !DATE_BADGE_RE.test(clean(t)));
+
     const typeTag = tags.find((t) => /^(summative|formative|homework|classwork|exam|quiz|lab)$/i.test(t))
       || (/\bsummative\b/i.test(cardText) ? 'Summative' : (/\bformative\b/i.test(cardText) ? 'Formative' : 'Task'));
-    const categoryName = tags.find((t) => t !== typeTag && !/not assessed|submitted|missing|late|due/i.test(t)) || '';
+    const categoryName = tags.find((t) => t !== typeTag && !DATE_BADGE_RE.test(clean(t)) && !/not assessed|submitted|missing|late|due/i.test(t)) || '';
 
-    const dueDate = parseMonthDayBadge(
-      container?.querySelector('time, .date, .date-badge, [class*="date"]')?.textContent || cardText,
+    let dueDate = parseMonthDayBadge(
+      container?.querySelector('time, .date, .date-badge, [class*="date"]')?.textContent || '',
     );
+    if (!dueDate) {
+      for (const badge of dateBadgeTexts) {
+        dueDate = parseMonthDayBadge(badge);
+        if (dueDate) break;
+      }
+    }
+    if (!dueDate) {
+      dueDate = parseMonthDayBadge(cardText);
+    }
 
     const scoreInfo = parseFractionScore(
       container?.querySelector('.score, .grade, [class*="score"], [class*="grade"]')?.textContent || '',
@@ -768,20 +807,42 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '') {
       && !/^\d+$/.test(rawComment)
     ) ? rawComment.slice(0, 500) : '';
 
-    let status = 'upcoming';
+    const dueMs = dueDate ? new Date(dueDate).getTime() : NaN;
+    const isFutureDue = Number.isFinite(dueMs) && (dueMs > nowMs || dueMs >= todayStartMs);
+    const statusEls = Array.from(container?.querySelectorAll('.status, [class*="status"], .submission-status, [class*="submission"]') || []);
+    const statusElText = statusEls.map((el) => clean(el.textContent || '')).join(' ');
+    const cardTextWithoutTitle = clean(cardText.replace(title, ' '));
+    const hasNotAssessedYet = /not\s+assessed\s+yet/i.test(cardText);
+    const hasExplicitMissing = tags.some((t) => /\b(missing|not\s+submitted|overdue)\b/i.test(t))
+      || /\b(missing|not\s+submitted|overdue)\b/i.test(statusElText)
+      || /\b(missing|not\s+submitted|overdue)\b/i.test(cardTextWithoutTitle);
+    const isSubmittedLabel = (txt) => Boolean(txt) && txt.length <= 40 && !/not\s+submitted/i.test(txt) && /\b(submitted|turned\s+in)\b/i.test(txt);
+    const hasExplicitSubmitted = tags.some((t) => isSubmittedLabel(t))
+      || statusEls.some((el) => isSubmittedLabel(clean(el.textContent || '')))
+      || Array.from(container?.querySelectorAll('td, span, small, p, div') || []).some((el) => {
+        if (el.children && el.children.length > 0) return false;
+        if (el.closest?.('h1, h2, h3, h4, h5, h6, a')) return false;
+        const txt = clean(el.textContent || '');
+        return txt.length > 0 && txt.length <= 32 && /^(submitted|turned\s+in)(?:\s+(?:on|at)\b.*)?$/i.test(txt);
+      });
+
+    let status = 'submitted';
     let statusText = '';
-    if (/not assessed yet/i.test(cardText)) {
-      status = 'submitted';
-      statusText = 'Not Assessed Yet';
-    } else if (/missing|not submitted/i.test(cardText)) {
-      status = 'missing';
-      statusText = 'Missing';
-    } else if (scoreInfo.score !== null) {
+    if (scoreInfo.score !== null) {
       status = 'graded';
       statusText = `${scoreInfo.score}/${scoreInfo.maxScore}`;
-    } else if (/submitted|completed|turned in/i.test(cardText)) {
+    } else if (hasExplicitMissing) {
+      status = 'missing';
+      statusText = /\b(missing|not\s+submitted)\b/i.test(`${tags.join(' ')} ${statusElText} ${cardTextWithoutTitle}`) ? 'Missing' : 'Overdue';
+    } else if (hasExplicitSubmitted) {
       status = 'submitted';
       statusText = 'Submitted';
+    } else if (hasNotAssessedYet) {
+      status = isFutureDue ? 'upcoming' : 'submitted';
+      statusText = 'Not Assessed Yet';
+    } else {
+      status = isFutureDue ? 'upcoming' : 'submitted';
+      statusText = '';
     }
 
     const taskObj = {
@@ -799,9 +860,24 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '') {
       url: new URL(href, origin).toString(),
     };
     if (teacherComment) taskObj.teacherComment = teacherComment;
-    map.set(tid, taskObj);
+
+    const contentKey = `${inferredCid}|${title.toLowerCase().trim()}|${dueDate ? dueDate.slice(0, 10) : ''}`;
+    const existing = byTid.get(tid) || byContent.get(contentKey);
+    if (existing) {
+      if (taskRichness(taskObj) > taskRichness(existing.taskObj)) {
+        if (existing.tid !== tid) byTid.delete(existing.tid);
+        byContent.delete(existing.contentKey);
+        const updated = { tid, contentKey, taskObj };
+        byTid.set(tid, updated);
+        byContent.set(contentKey, updated);
+      }
+      continue;
+    }
+    const entry = { tid, contentKey, taskObj };
+    byTid.set(tid, entry);
+    byContent.set(contentKey, entry);
   }
-  return Array.from(map.values());
+  return Array.from(byTid.values(), (entry) => entry.taskObj);
 }
 
 /** 尝试解析课表页 */

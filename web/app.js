@@ -1,10 +1,12 @@
 /**
- * ManageBac+ v0.3.0 独立本地 Web 工作台
+ * ManageBac+ v0.4.0 独立本地 Web 工作台
  * 零框架、零构建依赖，直接从本地 API (/api/state + SSE /api/stream) 同步状态并调用 /shared/* 引擎。
  */
 import { classifyTaskBucket, formatCountdown, isNotAssessed } from '/shared/diff.js';
 import {
+  effectiveBandThreshold,
   evaluatePortfolio,
+  getSortedBands,
   isRulesConfigured,
   roundTo,
   roundWithMode,
@@ -18,9 +20,9 @@ let appState = null;
 let sseSource = null;
 
 const TAB_META = {
-  gpa: ['GPA 与反推', '精准总评核对、多分类期末反推与假设新增作业模拟'],
-  tasks: ['作业与 DDL', '14 天压力热力条、跨科筛选，支持看板 / 列表 / 月历与 .ics 导出'],
-  history: ['变动与趋势', '持久化本地历史快照，追踪总 GPA、单科走势与全部变动日志'],
+  gpa: ['GPA 与反推', '今日行动指令、总评核对、多分类期末反推与假设作业模拟'],
+  tasks: ['作业与 DDL', '14 天压力热力条、待办时间线、月历与历史记录分离管理'],
+  history: ['变动与趋势', '每日 GPA 趋势、各科总评横向标尺与高信噪比成绩变动'],
   'gpa-rules': ['GPA 规则配置', '零代码配置任意学校评分规则，实时沙盒试算并支持 JSON 导入导出分享'],
   schedule: ['课表与诊断', '今日课程时间轴、真实同步健康面板、脱敏 DOM 诊断与 Profiles'],
 };
@@ -29,15 +31,16 @@ const ui = {
   tab: normalizeTab((location.hash || '#gpa').replace('#', '')),
   selectedCourseId: null,
   customTargetPct: {},
-  taskView: 'kanban',
+  nonGpaExpanded: false,
+  taskView: 'timeline',
+  taskDayFilter: null,
   taskCourse: 'all',
   taskType: 'all',
-  taskStatus: 'all',
   taskQuery: '',
+  addTaskOpen: false,
   calOffset: 0,
   historyMode: 'gpa',
   historyCourseId: null,
-  eventFilter: 'all',
   rulesDraft: null,
   rulesTargetGpa: null,
   rulesUseWeighted: true,
@@ -50,17 +53,13 @@ const ui = {
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
 const TRACK_LABELS = { ap: 'AP', preap: 'PreAP', dd: 'DD', cncc: 'CNCC' };
 
-const EVENT_TYPE_LABELS = {
-  all: '全部',
-  new_task: '新作业',
-  due_changed: 'DDL 变更',
-  new_grade: '新出分',
-  grade_changed: '改分',
-  category_graded: '分类均分',
-  course_overall_changed: '总评变动',
-  new_comment: '老师评语',
-  task_status_changed: '状态变化',
-};
+const GRADE_EVENT_TYPES = new Set([
+  'course_overall_changed',
+  'category_graded',
+  'new_grade',
+  'grade_changed',
+  'new_comment',
+]);
 
 const TPL_META = [
   { key: 'blank_custom', title: '空白填空模板', desc: '全部留空，严格按学校手册逐项填写' },
@@ -84,6 +83,152 @@ const safeUrl = (u) => {
     return '';
   }
 };
+
+function toLocalDayKey(input = new Date()) {
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getTodayDayKey() {
+  const raw = appState?.todayDayKey;
+  if (typeof raw === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+    return raw.trim();
+  }
+  return toLocalDayKey(new Date());
+}
+
+function parseDayKeyLocal(dayKey) {
+  const m = String(dayKey || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return new Date(NaN);
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+}
+
+function fmtDaySlash(dayKey) {
+  return String(dayKey || '').replace(/-/g, '/');
+}
+
+function fmtDayShort(dayKey) {
+  return String(dayKey || '').length >= 10 ? String(dayKey).slice(5).replace('-', '/') : String(dayKey || '');
+}
+
+function isDateLikeLabel(s) {
+  const v = String(s || '').trim();
+  if (!v) return true;
+  return /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*\d{1,2}(?:[,\s]+\d{2,4})?$/i.test(v)
+    || /^\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?$/.test(v)
+    || /^\d{1,2}\s*月\s*\d{1,2}\s*日?$/.test(v);
+}
+
+function shortCourseName(name = '', max = 20) {
+  const clean = String(name || '').trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1)}…`;
+}
+
+function isTaskActive(task, localDoneMap = {}, now = new Date()) {
+  if (!task) return false;
+  return classifyTaskBucket(task, localDoneMap, now) !== 'done';
+}
+
+function getTimelineBucket(task, localDoneMap = {}, now = new Date()) {
+  const base = classifyTaskBucket(task, localDoneMap, now);
+  if (base === 'done') return 'done';
+  if (base === 'overdue') return 'overdue';
+  if (!task.dueDate) return 'later';
+  const diffH = (new Date(task.dueDate).getTime() - now.getTime()) / 3600000;
+  if (!Number.isFinite(diffH)) return 'later';
+  if (diffH <= 48) return 'soon48';
+  if (diffH <= 24 * 7) return 'week';
+  return 'later';
+}
+
+function formatCompactCountdown(isoDate, todayKey = getTodayDayKey(), now = new Date()) {
+  if (!isoDate) return { text: '待定', level: 'muted' };
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return { text: '待定', level: 'muted' };
+  const diffMs = d.getTime() - now.getTime();
+  if (diffMs < 0) return { text: '已逾期', level: 'danger' };
+  const taskKey = toLocalDayKey(d);
+  if (taskKey === todayKey) {
+    const hrs = Math.floor(diffMs / 3600000);
+    if (hrs < 1) return { text: `${Math.max(1, Math.round(diffMs / 60000))} 分后`, level: 'danger' };
+    return { text: '今天', level: 'warn' };
+  }
+  const tStart = parseDayKeyLocal(todayKey).getTime();
+  const dStart = parseDayKeyLocal(taskKey).getTime();
+  const dayDiff = Math.round((dStart - tStart) / 86400000);
+  if (dayDiff === 1) return { text: '1 天后', level: 'warn' };
+  if (dayDiff <= 3) return { text: `${dayDiff} 天后`, level: 'warn' };
+  if (dayDiff <= 7) return { text: `${dayDiff} 天后`, level: 'info' };
+  return { text: fmtDayShort(taskKey), level: 'muted' };
+}
+
+function formatDueDisplay(isoDate) {
+  if (!isoDate) return '未定';
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return '未定';
+  const day = fmtDayShort(toLocalDayKey(d));
+  const hh = d.getHours();
+  const mm = d.getMinutes();
+  if ((hh === 0 && mm === 0) || (hh === 23 && mm === 59)) return day;
+  return `${day} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function isHighSignalGradeEvent(ev) {
+  if (!ev) return false;
+  if (ev.category === 'grade') return true;
+  return GRADE_EVENT_TYPES.has(ev.type);
+}
+
+function getEventDeltaPill(ev) {
+  const hay = `${ev.detail || ''} ${ev.title || ''}`;
+  const arrowMatch = hay.match(/(\d+(?:\.\d+)?%?\s*→\s*\d+(?:\.\d+)?%?)/);
+  if (arrowMatch) {
+    const cls = ev.severity === 'positive' ? 'pill-positive' : (ev.severity === 'warning' ? 'pill-warn' : 'pill-info');
+    return { text: arrowMatch[1].replace(/\s+/g, ' '), cls };
+  }
+  if (ev.type === 'new_grade') return { text: '新评分', cls: 'pill-positive' };
+  if (ev.type === 'category_graded') return { text: '分类出分', cls: 'pill-positive' };
+  if (ev.type === 'new_comment') return { text: '教师评语', cls: 'pill-info' };
+  if (ev.type === 'course_overall_changed') return { text: '总评变动', cls: ev.severity === 'positive' ? 'pill-positive' : 'pill-warn' };
+  if (ev.type === 'grade_changed') return { text: '成绩变动', cls: ev.severity === 'positive' ? 'pill-positive' : 'pill-warn' };
+  return { text: '成绩动态', cls: 'pill-accent' };
+}
+
+function computeRulerScale(rulerItems, rules) {
+  const sortedBands = getSortedBands(rules)
+    .filter((b) => b.minPercent !== null && b.minPercent > 0)
+    .map((b) => ({
+      label: b.label,
+      minPercent: b.minPercent,
+      threshold: effectiveBandThreshold(b.minPercent, rules),
+      color: b.color || '#64748b',
+    }))
+    .filter((b) => b.threshold !== null && b.threshold > 0 && b.threshold <= 100);
+
+  const scores = rulerItems.map((x) => x.pct);
+  const minScore = scores.length > 0 ? Math.min(...scores) : 80;
+  const maxScore = scores.length > 0 ? Math.max(...scores) : 100;
+
+  let refThresholds = sortedBands.filter((b) => b.threshold >= minScore - 6 && b.threshold <= maxScore + 8);
+  if (refThresholds.length < 3) {
+    const higher = sortedBands.filter((b) => b.threshold >= minScore - 14);
+    refThresholds = (higher.length >= 2 ? higher : sortedBands).slice(0, 3);
+  } else {
+    refThresholds = refThresholds.slice(0, 3);
+  }
+
+  const lowestRef = refThresholds.length > 0 ? Math.min(...refThresholds.map((t) => t.threshold)) : minScore;
+  const xMin = Math.max(0, Math.min(80, Math.floor((Math.min(minScore, lowestRef) - 4) / 5) * 5));
+  const xMax = 100;
+  return { xMin, xMax, refThresholds };
+}
+
+const EXT_LINK_SVG = '<svg class="cmd-ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>';
 
 function deepClone(v) {
   return JSON.parse(JSON.stringify(v));
@@ -181,7 +326,8 @@ async function loadState({ forceResetDraft = false, silent = false } = {}) {
     return;
   }
   const activeId = document.activeElement?.id;
-  const caretPos = activeId === 't-q' ? document.activeElement.selectionStart : null;
+  const caretStart = activeId === 't-q' ? document.activeElement.selectionStart : null;
+  const caretEnd = activeId === 't-q' ? document.activeElement.selectionEnd : null;
 
   appState = next;
   ui.ssePendingUpdate = false;
@@ -194,7 +340,9 @@ async function loadState({ forceResetDraft = false, silent = false } = {}) {
     const qEl = document.getElementById('t-q');
     if (qEl) {
       qEl.focus();
-      if (caretPos !== null) qEl.setSelectionRange(caretPos, caretPos);
+      if (caretStart !== null) {
+        qEl.setSelectionRange(caretStart, caretEnd ?? caretStart);
+      }
     }
   }
 }
@@ -369,7 +517,7 @@ function renderShell() {
   ddlBadge.textContent = String(urgentDdl);
   ddlBadge.classList.toggle('hidden', urgentDdl === 0);
 
-  const hasUnread = (events || []).some((e) => !e.read);
+  const hasUnread = (events || []).some((e) => !e.read && isHighSignalGradeEvent(e));
   document.getElementById('nav-event-dot').classList.toggle('hidden', !hasUnread);
 
   updateSseIndicator();
@@ -424,8 +572,11 @@ function renderGpaTab(el) {
   const portfolio = evaluatePortfolio(dataset.courses, settings, simulations);
   const rulesOk = Boolean(portfolio.rulesStatus?.configured);
 
+  const primaryResults = portfolio.results.filter((r) => r.includeInGpa && !r.course?.nonAcademic);
+  const otherResults = portfolio.results.filter((r) => !r.includeInGpa || r.course?.nonAcademic);
+
   if (!ui.selectedCourseId || !portfolio.results.some((r) => r.course.id === ui.selectedCourseId)) {
-    ui.selectedCourseId = portfolio.results[0]?.course.id;
+    ui.selectedCourseId = primaryResults[0]?.course.id || portfolio.results[0]?.course.id;
   }
   const active = portfolio.results.find((r) => r.course.id === ui.selectedCourseId);
   const cid = active.course.id;
@@ -437,11 +588,62 @@ function renderGpaTab(el) {
   const mismatchCount = portfolio.results.filter((r) => r.matchesOfficial === false).length;
 
   const groups = [
-    { key: 'ap', label: 'AP', items: portfolio.results.filter((r) => r.track === 'ap') },
-    { key: 'preap_dd', label: 'PreAP · DD', items: portfolio.results.filter((r) => r.track === 'preap' || r.track === 'dd') },
-    { key: 'cncc', label: 'CNCC', items: portfolio.results.filter((r) => r.track === 'cncc') },
-    { key: 'other', label: '其他', items: portfolio.results.filter((r) => !TRACK_KEYS.includes(r.track)) },
+    { key: 'ap', label: 'AP', items: primaryResults.filter((r) => r.track === 'ap') },
+    { key: 'preap_dd', label: 'PreAP · DD', items: primaryResults.filter((r) => r.track === 'preap' || r.track === 'dd') },
+    { key: 'cncc', label: 'CNCC', items: primaryResults.filter((r) => r.track === 'cncc') },
+    { key: 'other', label: '其他', items: primaryResults.filter((r) => !TRACK_KEYS.includes(r.track)) },
   ].filter((g) => g.items.length > 0);
+
+  // Today Command Strip data: Urgent DDLs Top 4 & Best ROI Opportunities Top 3
+  const now = new Date();
+  const todayKey = getTodayDayKey();
+  const urgentTop4 = (dataset.tasks || [])
+    .filter((t) => isTaskActive(t, settings.localDone, now))
+    .sort((a, b) => {
+      const aOver = classifyTaskBucket(a, settings.localDone, now) === 'overdue' ? 0 : 1;
+      const bOver = classifyTaskBucket(b, settings.localDone, now) === 'overdue' ? 0 : 1;
+      if (aOver !== bOver) return aOver - bOver;
+      const ta = a.dueDate ? new Date(a.dueDate).getTime() : 9e15;
+      const tb = b.dueDate ? new Date(b.dueDate).getTime() : 9e15;
+      return ta - tb;
+    })
+    .slice(0, 4);
+
+  const courseById = new Map((dataset.courses || []).map((c) => [c.id, c]));
+  const roiTop3 = rulesOk
+    ? portfolio.opportunities
+      .filter((o) => !courseById.get(o.courseId)?.nonAcademic)
+      .slice(0, 3)
+    : [];
+
+  const renderCourseCardHtml = (r) => {
+    const [sCls, sTxt] = statusBadge(r.reqForTarget?.status);
+    const pct = r.effectivePercent;
+    const bandColor = r.effectiveBand?.color || '#64748b';
+    const isSel = r.course.id === cid;
+    return `
+      <div class="course-card ${isSel ? 'selected' : ''} ${r.includeInGpa ? '' : 'excluded'}" data-pick-course="${esc(r.course.id)}">
+        <div class="cc-top">
+          <div style="min-width:0;">
+            <div class="cc-name">${esc(r.course.name)}</div>
+            <div class="cc-code">${esc(r.course.code || '')}${r.credits ? ` · ${r.credits} 学分` : ''}</div>
+          </div>
+          <span class="pill track-${esc(r.track)}">${esc(TRACK_LABELS[r.track] || r.track)}</span>
+        </div>
+        <div class="cc-score-row">
+          <div class="cc-score">${fmtPct(pct, rules)}</div>
+          <span class="pill" style="background:${bandColor}1e;color:${bandColor}">${esc(r.effectiveBand?.label || '—')}</span>
+        </div>
+        <div class="progress"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%;background:${bandColor}"></i></div>
+        <div class="cc-foot">
+          <span>${r.includeInGpa ? `${esc(r.finalCategoryName)} 占 ${r.finalWeight}%` : '不计入 GPA'}</span>
+          ${r.includeInGpa && r.reqForTarget && r.reqForTarget.requiredPercent !== null
+            ? `<span class="pill ${sCls}">${esc(r.targetLabel || '目标')} 需 ${fmtReq(r.reqForTarget, rules)}</span>`
+            : `<span class="pill">${sTxt}</span>`}
+        </div>
+      </div>
+    `;
+  };
 
   const customTarget = ui.customTargetPct[cid] !== undefined
     ? ui.customTargetPct[cid]
@@ -533,53 +735,118 @@ function renderGpaTab(el) {
         </div>
       </div>
 
-      <!-- Course Cards Grouped by Track -->
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">全部课程总览（按轨道分组）</h2>
-            <div class="muted">${esc(dataset.semester || '当前学期')} · 点击任意卡片聚焦下方单科深度反推工作台</div>
+      <!-- Today Command Strip -->
+      <div class="cmd-strip">
+        <section class="cmd-card" aria-label="近期紧急 DDL Top 4">
+          <div class="cmd-head">
+            <div class="cmd-title-wrap">
+              <span class="cmd-accent-dot warn" aria-hidden="true"></span>
+              <h2 class="card-title">近期紧急 DDL Top 4</h2>
+            </div>
+            <button class="btn btn-xs" id="cmd-view-all-tasks" type="button">查看全部 →</button>
           </div>
-        </div>
-        <div class="stack">
-          ${groups.map((g) => `
-            <div class="track-group">
-              <div class="track-group-head">
-                <span>${esc(g.label)}</span>
-                <span class="pill">${g.items.length}</span>
-              </div>
-              <div class="course-grid">
-                ${g.items.map((r) => {
-                  const [sCls, sTxt] = statusBadge(r.reqForTarget?.status);
-                  const pct = r.effectivePercent;
-                  const bandColor = r.effectiveBand?.color || '#64748b';
-                  const isSel = r.course.id === cid;
+          ${urgentTop4.length === 0
+            ? '<div class="cmd-empty">近期暂无紧急 DDL</div>'
+            : `<div class="cmd-list">
+                ${urgentTop4.map((t) => {
+                  const cd = formatCompactCountdown(t.dueDate, todayKey, now);
+                  const url = safeUrl(t.url);
+                  const cdCls = cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : (cd.level === 'info' ? 'pill-info' : ''));
+                  const courseLbl = shortCourseName(t.courseName || '未标课程', 14);
                   return `
-                    <div class="course-card ${isSel ? 'selected' : ''} ${r.includeInGpa ? '' : 'excluded'}" data-pick-course="${esc(r.course.id)}">
-                      <div class="cc-top">
-                        <div style="min-width:0;">
-                          <div class="cc-name">${esc(r.course.name)}</div>
-                          <div class="cc-code">${esc(r.course.code || '')}${r.credits ? ` · ${r.credits} 学分` : ''}</div>
+                    <div class="cmd-row ${url ? 'cmd-row-link' : ''}">
+                      <div class="cmd-row-main">
+                        <div class="cmd-row-top">
+                          <span class="pill" style="flex-shrink:0;">${esc(courseLbl)}</span>
+                          ${url
+                            ? `<a class="cmd-item-link" href="${esc(url)}" target="_blank" rel="noreferrer" title="${esc(t.title)}"><span class="cmd-item-title">${esc(t.title)}</span>${EXT_LINK_SVG}</a>`
+                            : `<span class="cmd-item-title" title="${esc(t.title)}">${esc(t.title)}</span>`}
                         </div>
-                        <span class="pill track-${esc(r.track)}">${esc(TRACK_LABELS[r.track] || r.track)}</span>
                       </div>
-                      <div class="cc-score-row">
-                        <div class="cc-score">${fmtPct(pct, rules)}</div>
-                        <span class="pill" style="background:${bandColor}1e;color:${bandColor}">${esc(r.effectiveBand?.label || '—')}</span>
-                      </div>
-                      <div class="progress"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%;background:${bandColor}"></i></div>
-                      <div class="cc-foot">
-                        <span>${r.includeInGpa ? `${esc(r.finalCategoryName)} 占 ${r.finalWeight}%` : '不计入 GPA'}</span>
-                        ${r.includeInGpa && r.reqForTarget && r.reqForTarget.requiredPercent !== null
-                          ? `<span class="pill ${sCls}">${esc(r.targetLabel || '目标')} 需 ${fmtReq(r.reqForTarget, rules)}</span>`
-                          : `<span class="pill">${sTxt}</span>`}
+                      <div class="cmd-row-right">
+                        <span class="pill ${cdCls}">${esc(cd.text)}</span>
                       </div>
                     </div>
                   `;
                 }).join('')}
-              </div>
+              </div>`}
+        </section>
+
+        <section class="cmd-card" aria-label="最划算提分机会 Top 3">
+          <div class="cmd-head">
+            <div class="cmd-title-wrap">
+              <span class="cmd-accent-dot" aria-hidden="true"></span>
+              <h2 class="card-title">最划算提分机会 Top 3</h2>
             </div>
-          `).join('')}
+            <span class="muted">按距下一档最近排序</span>
+          </div>
+          ${!rulesOk
+            ? '<div class="cmd-empty">配置 GPA 规则后自动识别最划算提分机会</div>'
+            : (roiTop3.length === 0
+              ? '<div class="cmd-empty">当前已计分课程均已达最高档，暂无待冲刺门槛</div>'
+              : `<div class="cmd-list">
+                  ${roiTop3.map((o) => {
+                    const gapVal = Math.max(0, Number(o.gapPercent || 0));
+                    const targetPctText = o.nextLabel ? `${o.nextLabel}` : '下一档';
+                    return `
+                      <button class="cmd-row cmd-row-btn" type="button" data-focus-roi="${esc(o.courseId)}">
+                        <div class="cmd-row-main">
+                          <div class="cmd-row-top">
+                            <span class="pill track-${esc(o.track)}" style="flex-shrink:0;">${esc(TRACK_LABELS[o.track] || o.track)}</span>
+                            <span class="cmd-item-title">${esc(o.courseName)}</span>
+                          </div>
+                          <div class="cmd-item-sub">
+                            <span>${fmtPct(o.currentPercent, rules)} (${esc(o.currentLabel || '—')}) → <strong>${esc(targetPctText)}</strong></span>
+                            ${o.gpaGain > 0 ? `<span style="color:var(--positive);font-weight:650;">${fmtDeltaGpa(o.gpaGain, rules)} GPA</span>` : ''}
+                          </div>
+                        </div>
+                        <div class="cmd-row-right">
+                          <span class="pill pill-accent">仅差 ${gapVal.toFixed(1)}%</span>
+                        </div>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>`)}
+        </section>
+      </div>
+
+      <!-- Course Cards Grouped by Track (GPA-included academic courses only) -->
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">计入 GPA 课程总览（按轨道分组）</h2>
+            <div class="muted">${esc(dataset.semester || '当前学期')} · 点击任意卡片直达下方单科深度反推工作台</div>
+          </div>
+          <span class="pill pill-accent">${primaryResults.length} 门计入</span>
+        </div>
+        <div class="stack">
+          ${groups.length === 0
+            ? '<div class="muted">当前暂无计入 GPA 的学术课程，可展开下方其他课程重新勾选计入。</div>'
+            : groups.map((g) => `
+              <div class="track-group">
+                <div class="track-group-head">
+                  <span>${esc(g.label)}</span>
+                  <span class="pill">${g.items.length}</span>
+                </div>
+                <div class="course-grid">
+                  ${g.items.map(renderCourseCardHtml).join('')}
+                </div>
+              </div>
+            `).join('')}
+
+          ${otherResults.length > 0 ? `
+            <details class="non-gpa-details" id="non-gpa-details" ${ui.nonGpaExpanded ? 'open' : ''}>
+              <summary>
+                <span>其他 / 不计入 GPA 课程 (${otherResults.length} 门)</span>
+                <svg class="non-gpa-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </summary>
+              <div class="non-gpa-body">
+                <div class="course-grid">
+                  ${otherResults.map(renderCourseCardHtml).join('')}
+                </div>
+              </div>
+            </details>
+          ` : ''}
         </div>
       </div>
 
@@ -803,38 +1070,15 @@ function renderGpaTab(el) {
           </div>
         </div>
       </div>
-
-      <!-- Cross-Course Top 3 ROI Opportunities -->
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">跨科提分最优解（Top 3）</h2>
-            <div class="muted">按距上一等级边界最小、且期末理论可达排序</div>
-          </div>
-        </div>
-        ${!rulesOk
-          ? '<div class="muted">配置 GPA 规则后自动识别最划算冲刺的 3 门课程。</div>'
-          : (portfolio.opportunities.length === 0
-            ? '<div class="muted">全部已计分课程已达到最高等级，或当前暂无可冲刺数据。</div>'
-            : `<div class="roi-grid">
-                ${portfolio.opportunities.slice(0, 3).map((o, idx) => `
-                  <div class="roi-card" data-focus-roi="${esc(o.courseId)}">
-                    <div class="row-between">
-                      <span class="pill pill-accent">ROI #${idx + 1}</span>
-                      <span class="pill pill-positive">${fmtDeltaGpa(o.gpaGain, rules)} GPA</span>
-                    </div>
-                    <strong style="font-size:13.5px;">${esc(o.courseName)}</strong>
-                    <div class="muted">${fmtPct(o.currentPercent, rules)} (${esc(o.currentLabel)}) → 差 <strong>${o.gapPercent}%</strong> 到 ${esc(o.nextLabel)}</div>
-                    <div class="muted">期末需考：<strong>${o.status === 'secured' ? '已稳拿' : fmtPct(o.requiredFinal, rules)}</strong></div>
-                  </div>
-                `).join('')}
-              </div>`)}
-      </div>
     </div>
   `;
 
   // Event bindings
   el.querySelector('#kpi-edit-rules')?.addEventListener('click', () => goTab('gpa-rules'));
+  el.querySelector('#cmd-view-all-tasks')?.addEventListener('click', () => goTab('tasks'));
+  el.querySelector('#non-gpa-details')?.addEventListener('toggle', (e) => {
+    ui.nonGpaExpanded = Boolean(e.currentTarget.open);
+  });
 
   el.querySelectorAll('[data-pick-course]').forEach((card) => {
     card.addEventListener('click', () => {
@@ -1052,129 +1296,140 @@ function renderGpaTab(el) {
 function renderTasksTab(el) {
   const { settings, dataset } = appState;
   const allTasks = dataset.tasks || [];
-
-  // Future 14-day pressure strip
-  const todayStart = new Date();
-  todayStart.setHours(0, 0, 0, 0);
+  const now = new Date();
+  const todayKey = getTodayDayKey();
+  const todayStart = parseDayKeyLocal(todayKey);
   const wdNames = ['日', '一', '二', '三', '四', '五', '六'];
+
+  // Future 14-day pressure strip counted strictly by local calendar day
   const pressureDays = Array.from({ length: 14 }, (_, i) => {
-    const d = new Date(todayStart.getTime() + i * 86400000);
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const d = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() + i);
+    const key = toLocalDayKey(d);
     const count = allTasks.filter((t) => {
-      if (!t.dueDate) return false;
-      const done = Boolean(settings.localDone?.[t.id] || t.status === 'submitted' || t.status === 'graded');
-      return !done && t.dueDate.slice(0, 10) === key;
+      if (!t.dueDate || !isTaskActive(t, settings.localDone, now)) return false;
+      return toLocalDayKey(t.dueDate) === key;
     }).length;
-    return { d, key, count, isToday: i === 0 };
+    return { d, key, count, isToday: key === todayKey };
   });
   const maxDayCount = Math.max(1, ...pressureDays.map((x) => x.count));
+  const total14DayCount = pressureDays.reduce((sum, x) => sum + x.count, 0);
 
-  const tasks = allTasks.filter((t) => {
+  const qLower = ui.taskQuery.trim().toLowerCase();
+  const matchesBaseFilter = (t) => {
     if (ui.taskCourse !== 'all' && t.courseId !== ui.taskCourse) return false;
     if (ui.taskType !== 'all' && String(t.typeTag || '').toLowerCase() !== ui.taskType.toLowerCase()) return false;
-    if (ui.taskStatus !== 'all') {
-      const done = Boolean(settings.localDone?.[t.id] || t.status === 'submitted' || t.status === 'graded');
-      const graded = t.score !== null && t.score !== undefined;
-      const na = isNotAssessed(t);
-      const bucket = classifyTaskBucket(t, settings.localDone);
-      if (ui.taskStatus === 'pending' && (done || na || graded)) return false;
-      if (ui.taskStatus === 'overdue' && bucket !== 'overdue') return false;
-      if (ui.taskStatus === 'not_assessed' && !na) return false;
-      if (ui.taskStatus === 'graded' && !graded) return false;
-    }
-    if (ui.taskQuery.trim()) {
+    if (ui.taskDayFilter && (!t.dueDate || toLocalDayKey(t.dueDate) !== ui.taskDayFilter)) return false;
+    if (qLower) {
       const hay = `${t.title || ''} ${t.courseName || ''} ${t.categoryName || ''} ${t.typeTag || ''} ${t.statusText || ''}`.toLowerCase();
-      if (!hay.includes(ui.taskQuery.trim().toLowerCase())) return false;
+      if (!hay.includes(qLower)) return false;
     }
     return true;
-  }).sort((a, b) => new Date(a.dueDate || 9e15) - new Date(b.dueDate || 9e15));
+  };
 
-  const cols = [
-    ['overdue', '逾期 / 缺失', 'pill-danger'],
-    ['today', '24 小时内', 'pill-warn'],
-    ['week', '7 天内', 'pill-accent'],
-    ['later', '后续 / 待排期', ''],
-  ];
+  const activeTasks = allTasks
+    .filter((t) => isTaskActive(t, settings.localDone, now) && matchesBaseFilter(t))
+    .sort((a, b) => new Date(a.dueDate || 9e15) - new Date(b.dueDate || 9e15));
+
+  const archiveTasks = allTasks
+    .filter((t) => !isTaskActive(t, settings.localDone, now) && matchesBaseFilter(t))
+    .sort((a, b) => new Date(b.dueDate || 0) - new Date(a.dueDate || 0));
+
+  // For calendar view: match base filters without day filter so the full month stays visible
+  const calTasks = allTasks.filter((t) => {
+    if (ui.taskCourse !== 'all' && t.courseId !== ui.taskCourse) return false;
+    if (ui.taskType !== 'all' && String(t.typeTag || '').toLowerCase() !== ui.taskType.toLowerCase()) return false;
+    if (qLower) {
+      const hay = `${t.title || ''} ${t.courseName || ''} ${t.categoryName || ''} ${t.typeTag || ''} ${t.statusText || ''}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+
+  const timelineGroups = [
+    { key: 'overdue', title: '已逾期 / 缺失', pillCls: 'pill-danger', dotCls: 'danger' },
+    { key: 'soon48', title: '48 小时内', pillCls: 'pill-warn', dotCls: 'warn' },
+    { key: 'week', title: '本周内', pillCls: 'pill-accent', dotCls: 'accent' },
+    { key: 'later', title: '更远计划', pillCls: '', dotCls: 'muted' },
+  ].map((g) => ({
+    ...g,
+    items: activeTasks.filter((t) => getTimelineBucket(t, settings.localDone, now) === g.key),
+  })).filter((g) => g.items.length > 0);
+
+  const renderCategoryBadges = (t) => {
+    const out = [];
+    const cat = String(t.categoryName || '').trim();
+    const type = String(t.typeTag || '').trim();
+    if (cat && !isDateLikeLabel(cat)) {
+      out.push(`<span class="pill">${esc(cat)}</span>`);
+    }
+    if (type && !isDateLikeLabel(type) && type.toLowerCase() !== cat.toLowerCase()) {
+      out.push(`<span class="pill pill-info">${esc(type)}</span>`);
+    }
+    return out.join('');
+  };
 
   let viewHtml = '';
-  if (ui.taskView === 'kanban') {
-    viewHtml = `
-      <div class="kanban">
-        ${cols.map(([k, title, pCls]) => {
-          const items = tasks.filter((t) => classifyTaskBucket(t, settings.localDone) === k);
-          return `
-            <div class="k-col">
-              <div class="k-head"><span>${title}</span><span class="pill ${pCls}">${items.length}</span></div>
-              ${items.length === 0 ? '<div class="muted">暂无</div>' : items.map((t) => {
-                const cd = formatCountdown(t.dueDate);
-                return `
-                  <div class="k-card">
-                    <div class="k-title">${esc(t.title)}</div>
-                    <div class="muted">${esc(t.courseName)} · ${esc(t.categoryName || t.typeTag || 'Task')}</div>
-                    <div class="row-between">
-                      <span class="pill ${cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : '')}">${esc(cd.text)}</span>
-                      <button class="btn btn-xs" data-done="${esc(t.id)}" type="button">完成</button>
+  if (ui.taskView === 'timeline') {
+    if (timelineGroups.length === 0) {
+      viewHtml = `
+        <div class="empty-state-card">
+          <strong>${ui.taskDayFilter ? `${esc(fmtDayShort(ui.taskDayFilter))} 暂无待办 DDL` : (qLower || ui.taskCourse !== 'all' || ui.taskType !== 'all' ? '当前筛选条件下暂无待办' : '当前没有待办或逾期任务')}</strong>
+          <div class="muted">${ui.taskDayFilter ? '可以清除日期筛选查看全部待办，或切换到「全部记录」查看历史作业。' : '已出分、已提交和 Not Assessed 记录已收纳在「全部记录」中。'}</div>
+          ${ui.taskDayFilter ? '<button class="clear-filter-pill" data-clear-day type="button">清除日期筛选</button>' : ''}
+        </div>
+      `;
+    } else {
+      viewHtml = `
+        <div class="timeline-stack">
+          ${timelineGroups.map((g) => `
+            <section class="agenda-group">
+              <div class="agenda-group-head">
+                <span>${esc(g.title)}</span>
+                <span class="pill ${g.pillCls}">${g.items.length}</span>
+              </div>
+              <div class="agenda-list">
+                ${g.items.map((t) => {
+                  const cd = formatCompactCountdown(t.dueDate, todayKey, now);
+                  const cdCls = cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : (cd.level === 'info' ? 'pill-info' : ''));
+                  const url = safeUrl(t.url);
+                  return `
+                    <div class="agenda-row">
+                      <span class="agenda-dot ${g.dotCls}" aria-hidden="true"></span>
+                      <div class="agenda-main">
+                        ${url
+                          ? `<a class="agenda-title-link" href="${esc(url)}" target="_blank" rel="noreferrer">${esc(t.title)}</a>`
+                          : `<div class="agenda-title">${esc(t.title)}</div>`}
+                        <div class="agenda-meta">
+                          <span class="pill">${esc(shortCourseName(t.courseName || '未标课程', 22))}</span>
+                          ${renderCategoryBadges(t)}
+                        </div>
+                      </div>
+                      <div class="agenda-right">
+                        <span class="agenda-date">${esc(formatDueDisplay(t.dueDate))}</span>
+                        <span class="pill ${cdCls}">${esc(cd.text)}</span>
+                        <button class="btn btn-xs" data-done="${esc(t.id)}" type="button">完成</button>
+                      </div>
                     </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  } else if (ui.taskView === 'list') {
-    viewHtml = `
-      <div class="card table-wrap">
-        <table class="tbl">
-          <thead>
-            <tr>
-              <th>完成</th>
-              <th>任务</th>
-              <th>课程</th>
-              <th>类型 / 分类</th>
-              <th>截止</th>
-              <th class="num">状态 / 成绩</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${tasks.length === 0
-              ? '<tr><td colspan="6" class="muted">当前筛选条件下没有任务</td></tr>'
-              : tasks.map((t) => {
-                const done = Boolean(settings.localDone?.[t.id] || t.status === 'submitted' || t.status === 'graded');
-                const url = safeUrl(t.url);
-                const na = isNotAssessed(t);
-                return `
-                  <tr>
-                    <td><input type="checkbox" data-chk="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="标记完成" /></td>
-                    <td>${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer" style="color:inherit;font-weight:620;text-decoration:none;">${esc(t.title)}</a>` : `<strong>${esc(t.title)}</strong>`}</td>
-                    <td>${esc(t.courseName)}</td>
-                    <td><span class="pill">${esc(t.typeTag || 'Task')}</span> ${t.categoryName ? `<span class="muted">${esc(t.categoryName)}</span>` : ''}</td>
-                    <td class="tabnum">${t.dueDate ? t.dueDate.slice(0, 10) : '—'}</td>
-                    <td class="num">
-                      ${t.score !== null && t.score !== undefined
-                        ? `<strong>${t.score}/${t.maxScore}</strong>`
-                        : (na ? '<span class="pill pill-info">Not Assessed Yet</span>' : esc(t.statusText || formatCountdown(t.dueDate).text))}
-                    </td>
-                  </tr>
-                `;
-              }).join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
-  } else {
-    const base = new Date();
-    base.setDate(1);
-    base.setMonth(base.getMonth() + ui.calOffset);
+                  `;
+                }).join('')}
+              </div>
+            </section>
+          `).join('')}
+        </div>
+      `;
+    }
+  } else if (ui.taskView === 'calendar') {
+    const base = new Date(todayStart.getFullYear(), todayStart.getMonth() + ui.calOffset, 1);
     const y = base.getFullYear();
     const m = base.getMonth();
     const start = new Date(y, m, 1 - ((base.getDay() + 6) % 7));
-    const todayIso = new Date().toISOString().slice(0, 10);
     viewHtml = `
       <div class="card">
         <div class="card-head">
-          <h2 class="card-title">${y} 年 ${m + 1} 月</h2>
+          <div>
+            <h2 class="card-title">${y} 年 ${m + 1} 月</h2>
+            <div class="muted">优先高亮未完成待办 · 点击有任务的日期可跳转筛选当天时间线</div>
+          </div>
           <div class="row">
             <button class="btn btn-xs" id="cal-p" type="button">上月</button>
             <button class="btn btn-xs" id="cal-t" type="button">本月</button>
@@ -1185,16 +1440,84 @@ function renderTasksTab(el) {
           ${['一', '二', '三', '四', '五', '六', '日'].map((w) => `<div class="cal-wd">周${w}</div>`).join('')}
           ${Array.from({ length: 42 }, (_, i) => {
             const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
-            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-            const hit = tasks.filter((t) => t.dueDate && t.dueDate.slice(0, 10) === key);
+            const key = toLocalDayKey(d);
+            const hitAll = calTasks.filter((t) => t.dueDate && toLocalDayKey(t.dueDate) === key);
+            const hitActive = hitAll.filter((t) => isTaskActive(t, settings.localDone, now));
+            const hitDone = hitAll.filter((t) => !isTaskActive(t, settings.localDone, now));
+            const sorted = [...hitActive, ...hitDone];
+            const isSelected = ui.taskDayFilter === key;
             return `
-              <div class="cal-cell ${d.getMonth() !== m ? 'muted' : ''} ${key === todayIso ? 'today' : ''}">
-                <div class="cal-num">${d.getDate()}</div>
-                ${hit.slice(0, 2).map((t) => `<div class="cal-ev" title="${esc(t.title)}">${esc(t.title)}</div>`).join('')}
-                ${hit.length > 2 ? `<div class="muted">+${hit.length - 2}</div>` : ''}
+              <div class="cal-cell ${d.getMonth() !== m ? 'muted' : ''} ${key === todayKey ? 'today' : ''} ${isSelected ? 'active-day' : ''} ${hitActive.length > 0 ? 'has-active' : ''}" data-cal-day="${hitActive.length > 0 ? key : ''}">
+                <div class="cal-num-row">
+                  <span class="cal-num">${d.getDate()}</span>
+                  ${hitActive.length > 0 ? `<span class="pill pill-accent" style="padding:0 5px;font-size:10px;">${hitActive.length}</span>` : ''}
+                </div>
+                ${sorted.slice(0, 3).map((t) => {
+                  const active = isTaskActive(t, settings.localDone, now);
+                  const bkt = active ? getTimelineBucket(t, settings.localDone, now) : 'done';
+                  const evCls = !active ? 'muted' : (bkt === 'overdue' ? 'danger' : (bkt === 'soon48' ? 'warn' : ''));
+                  return `<div class="cal-ev ${evCls}" title="${esc(`${t.courseName || ''} · ${t.title}`)}">${esc(t.title)}</div>`;
+                }).join('')}
+                ${sorted.length > 3 ? `<div class="muted" style="font-size:10px;">+${sorted.length - 3} 项</div>` : ''}
               </div>
             `;
           }).join('')}
+        </div>
+      </div>
+    `;
+  } else {
+    viewHtml = `
+      <div class="card">
+        <div class="card-head" style="margin-bottom:10px;">
+          <div>
+            <h2 class="card-title">全部历史记录（${archiveTasks.length} 条）</h2>
+            <div class="muted">已出分、已提交、Not Assessed 与本地完成记录独立归档于此，不干扰待办 DDL</div>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th style="width:46px;">完成</th>
+                <th>任务</th>
+                <th>课程</th>
+                <th>分类 / 类型</th>
+                <th>截止</th>
+                <th class="num">成绩 / 状态</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${archiveTasks.length === 0
+                ? '<tr><td colspan="6" class="muted">当前筛选条件下暂无历史记录</td></tr>'
+                : archiveTasks.map((t) => {
+                  const done = Boolean(settings.localDone?.[t.id] || t.status === 'submitted' || t.status === 'graded');
+                  const url = safeUrl(t.url);
+                  const na = isNotAssessed(t);
+                  const hasScore = t.score !== null && t.score !== undefined;
+                  const pctText = hasScore && toNum(t.maxScore, 0) > 0
+                    ? ` <span class="muted">(${roundTo((Number(t.score) / Number(t.maxScore)) * 100, 1)}%)</span>`
+                    : '';
+                  return `
+                    <tr>
+                      <td><input type="checkbox" data-chk="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="标记完成" /></td>
+                      <td>${url ? `<a class="agenda-title-link" style="font-size:12.5px;" href="${esc(url)}" target="_blank" rel="noreferrer">${esc(t.title)}</a>` : `<strong>${esc(t.title)}</strong>`}</td>
+                      <td>${esc(shortCourseName(t.courseName || '—', 22))}</td>
+                      <td><div class="row" style="gap:4px;">${renderCategoryBadges(t) || '<span class="muted">—</span>'}</div></td>
+                      <td class="tabnum">${t.dueDate ? esc(fmtDayShort(toLocalDayKey(t.dueDate))) : '—'}</td>
+                      <td class="num">
+                        ${hasScore
+                          ? `<strong>${esc(t.score)}/${esc(t.maxScore)}</strong>${pctText}`
+                          : (na
+                            ? '<span class="pill pill-info">Not Assessed</span>'
+                            : (t.status === 'submitted'
+                              ? '<span class="pill pill-positive">已提交</span>'
+                              : (settings.localDone?.[t.id] ? '<span class="pill pill-accent">已完成</span>' : `<span class="muted">${esc(t.statusText || '已归档')}</span>`)))}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+            </tbody>
+          </table>
         </div>
       </div>
     `;
@@ -1206,30 +1529,33 @@ function renderTasksTab(el) {
         <div class="card-head" style="margin-bottom:10px;">
           <div>
             <h2 class="card-title">未来 14 天 DDL 压力条</h2>
-            <div class="muted">仅统计未完成任务 · 颜色随当日任务密度变化</div>
+            <div class="muted">按本地日历统计待办（未来 14 天共 ${total14DayCount} 项）· 点击任意日期筛选当天任务</div>
           </div>
-          <a class="btn btn-xs" href="/api/export.ics">导出日历 .ics</a>
+          <div class="row">
+            ${ui.taskDayFilter ? `<button class="clear-filter-pill" data-clear-day type="button">清除日期筛选 (${esc(fmtDayShort(ui.taskDayFilter))}) ×</button>` : ''}
+          </div>
         </div>
         <div class="ddl-strip">
           ${pressureDays.map((x) => {
             const h = x.count > 0 ? Math.max(22, Math.round((x.count / maxDayCount) * 100)) : 8;
             const barCls = x.count === 0 ? '' : (x.count >= 3 ? 'danger' : (x.count === 2 ? 'warn' : 'ok'));
             const boxCls = x.count >= 3 ? 'heavy' : (x.count === 2 ? 'busy' : '');
+            const isSel = ui.taskDayFilter === x.key;
             return `
-              <div class="ddl-day ${x.isToday ? 'today' : ''} ${boxCls}" title="${x.key}: ${x.count} 项待交">
+              <button class="ddl-day ${x.isToday ? 'today' : ''} ${boxCls} ${isSel ? 'active-day' : ''}" type="button" data-pick-day="${x.key}" aria-pressed="${isSel ? 'true' : 'false'}" title="${x.key}: ${x.count} 项待办（点击筛选）">
                 <div class="ddl-wd">${x.isToday ? '今' : `周${wdNames[x.d.getDay()]}`}</div>
                 <div class="ddl-num">${x.d.getDate()}</div>
                 <div class="ddl-bar-wrap"><div class="ddl-bar ${barCls}" style="height:${h}%;"></div></div>
                 <div class="ddl-cnt">${x.count || '·'}</div>
-              </div>
+              </button>
             `;
           }).join('')}
         </div>
       </div>
 
-      <div class="row-between">
-        <div class="row">
-          <input type="text" id="t-q" placeholder="搜索任务、课程或分类..." value="${esc(ui.taskQuery)}" style="min-width:190px;" />
+      <div class="tasks-toolbar">
+        <div class="tasks-filters">
+          <input type="text" id="t-q" placeholder="搜索任务、课程或分类..." value="${esc(ui.taskQuery)}" style="min-width:190px;max-width:260px;" />
           <select id="t-c" aria-label="按课程筛选">
             <option value="all">全部课程</option>
             ${(dataset.courses || []).map((c) => `<option value="${esc(c.id)}" ${ui.taskCourse === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
@@ -1239,56 +1565,90 @@ function renderTasksTab(el) {
             <option value="Summative" ${ui.taskType === 'Summative' ? 'selected' : ''}>Summative</option>
             <option value="Formative" ${ui.taskType === 'Formative' ? 'selected' : ''}>Formative</option>
           </select>
-          <select id="t-status" aria-label="按状态筛选">
-            <option value="all" ${ui.taskStatus === 'all' ? 'selected' : ''}>全部状态</option>
-            <option value="pending" ${ui.taskStatus === 'pending' ? 'selected' : ''}>待交</option>
-            <option value="overdue" ${ui.taskStatus === 'overdue' ? 'selected' : ''}>逾期</option>
-            <option value="not_assessed" ${ui.taskStatus === 'not_assessed' ? 'selected' : ''}>Not Assessed Yet</option>
-            <option value="graded" ${ui.taskStatus === 'graded' ? 'selected' : ''}>已出分</option>
-          </select>
+          ${ui.taskDayFilter ? `<button class="clear-filter-pill" data-clear-day type="button">${esc(fmtDayShort(ui.taskDayFilter))} ×</button>` : ''}
         </div>
-        <div class="seg" role="tablist">
-          <button data-tv="kanban" class="${ui.taskView === 'kanban' ? 'active' : ''}" type="button">看板</button>
-          <button data-tv="list" class="${ui.taskView === 'list' ? 'active' : ''}" type="button">列表</button>
-          <button data-tv="calendar" class="${ui.taskView === 'calendar' ? 'active' : ''}" type="button">月历</button>
+        <div class="tasks-actions">
+          <div class="seg" role="tablist" aria-label="任务视图">
+            <button data-tv="timeline" class="${ui.taskView === 'timeline' ? 'active' : ''}" type="button">待办时间线</button>
+            <button data-tv="calendar" class="${ui.taskView === 'calendar' ? 'active' : ''}" type="button">月历</button>
+            <button data-tv="archive" class="${ui.taskView === 'archive' ? 'active' : ''}" type="button">全部记录</button>
+          </div>
+          <button class="btn btn-sm ${ui.addTaskOpen ? 'btn-accent' : 'btn-primary'}" id="btn-toggle-add-task" type="button">${ui.addTaskOpen ? '收起表单' : '+ 添加 DDL'}</button>
+          <a class="btn btn-sm" href="/api/export.ics">导出 .ics</a>
         </div>
       </div>
+
+      ${ui.addTaskOpen ? `
+        <div class="add-task-drawer">
+          <div class="row-between" style="margin-bottom:10px;">
+            <strong style="font-size:13px;">新增自定义 DDL</strong>
+            <button class="btn-ghost" id="btn-close-add-task" type="button">取消</button>
+          </div>
+          <form id="add-task" class="add-task-form">
+            <input type="text" id="nt-title" placeholder="例如 Lab Report Draft" required />
+            <select id="nt-course">
+              ${(dataset.courses || []).length === 0 ? '<option value="">自定义课程</option>' : (dataset.courses || []).map((c) => `<option value="${esc(c.id)}" data-name="${esc(c.name)}">${esc(c.name)}</option>`).join('')}
+            </select>
+            <select id="nt-type">
+              <option value="Summative">Summative</option>
+              <option value="Formative">Formative</option>
+            </select>
+            <input type="datetime-local" id="nt-due" required />
+            <button type="submit" class="btn btn-primary btn-sm">保存 DDL</button>
+          </form>
+        </div>
+      ` : ''}
 
       ${viewHtml}
-
-      <div class="card">
-        <div class="card-head"><h2 class="card-title">新增自定义 DDL</h2></div>
-        <form id="add-task" class="add-task-form">
-          <input type="text" id="nt-title" placeholder="例如 Lab Report Draft" required />
-          <select id="nt-course">
-            ${(dataset.courses || []).length === 0 ? '<option value="">自定义课程</option>' : (dataset.courses || []).map((c) => `<option value="${esc(c.id)}" data-name="${esc(c.name)}">${esc(c.name)}</option>`).join('')}
-          </select>
-          <select id="nt-type">
-            <option value="Summative">Summative</option>
-            <option value="Formative">Formative</option>
-          </select>
-          <input type="datetime-local" id="nt-due" required />
-          <button type="submit" class="btn btn-primary btn-sm">添加</button>
-        </form>
-      </div>
     </div>
   `;
 
   const qEl = el.querySelector('#t-q');
   qEl?.addEventListener('input', (e) => {
-    const pos = e.target.selectionStart ?? e.target.value.length;
+    const start = e.target.selectionStart ?? e.target.value.length;
+    const end = e.target.selectionEnd ?? start;
     ui.taskQuery = e.target.value;
     renderTasksTab(el);
     const n = el.querySelector('#t-q');
     if (n) {
       n.focus();
-      n.setSelectionRange(pos, pos);
+      n.setSelectionRange(start, end);
     }
   });
   el.querySelector('#t-c')?.addEventListener('change', (e) => { ui.taskCourse = e.target.value; renderTasksTab(el); });
   el.querySelector('#t-type')?.addEventListener('change', (e) => { ui.taskType = e.target.value; renderTasksTab(el); });
-  el.querySelector('#t-status')?.addEventListener('change', (e) => { ui.taskStatus = e.target.value; renderTasksTab(el); });
+  el.querySelectorAll('[data-pick-day]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const k = btn.dataset.pickDay;
+      ui.taskDayFilter = ui.taskDayFilter === k ? null : k;
+      renderTasksTab(el);
+    });
+  });
+  el.querySelectorAll('[data-clear-day]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.taskDayFilter = null;
+      renderTasksTab(el);
+    });
+  });
+  el.querySelectorAll('[data-cal-day]').forEach((cell) => {
+    const k = cell.dataset.calDay;
+    if (!k) return;
+    cell.addEventListener('click', () => {
+      ui.taskDayFilter = k;
+      ui.taskView = 'timeline';
+      renderTasksTab(el);
+    });
+  });
   el.querySelectorAll('[data-tv]').forEach((b) => b.addEventListener('click', () => { ui.taskView = b.dataset.tv; renderTasksTab(el); }));
+  el.querySelector('#btn-toggle-add-task')?.addEventListener('click', () => {
+    ui.addTaskOpen = !ui.addTaskOpen;
+    renderTasksTab(el);
+    if (ui.addTaskOpen) el.querySelector('#nt-title')?.focus();
+  });
+  el.querySelector('#btn-close-add-task')?.addEventListener('click', () => {
+    ui.addTaskOpen = false;
+    renderTasksTab(el);
+  });
   el.querySelectorAll('[data-done]').forEach((b) => b.addEventListener('click', async () => {
     await api(`/api/tasks/${encodeURIComponent(b.dataset.done)}/done`, { method: 'POST', body: { done: true } });
     toast('已标记完成');
@@ -1305,7 +1665,7 @@ function renderTasksTab(el) {
     e.preventDefault();
     const sel = el.querySelector('#nt-course');
     const dueRaw = el.querySelector('#nt-due').value;
-    await api('/api/tasks', {
+    const res = await api('/api/tasks', {
       method: 'POST',
       body: {
         title: el.querySelector('#nt-title').value.trim(),
@@ -1315,61 +1675,186 @@ function renderTasksTab(el) {
         dueDate: dueRaw ? new Date(dueRaw).toISOString() : null,
       },
     });
-    toast('已添加自定义 DDL');
-    loadState();
+    if (res && res.ok !== false) {
+      ui.addTaskOpen = false;
+      toast('已添加自定义 DDL');
+      loadState();
+    } else {
+      toast('添加 DDL 失败');
+    }
   });
 }
 
 /* ==================== TAB 3: 变动与趋势 (#history) ==================== */
 function renderHistoryTab(el) {
-  const { snapshots = [], events = [], dataset, settings } = appState;
+  const { snapshots = [], events = [], dataset, settings, simulations } = appState;
   const rules = settings.gpaRules;
   const courses = dataset.courses || [];
+  const portfolio = evaluatePortfolio(courses, settings, simulations);
+  const rulesOk = Boolean(portfolio.rulesStatus?.configured);
+  const effectiveWeightingMode = rules?.weightingMode || (portfolio.isUnweightedMode ? 'none' : 'additive');
+  const isUnweighted = effectiveWeightingMode === 'none';
+  const todayKey = getTodayDayKey();
 
-  if (!ui.historyCourseId && courses.length > 0) ui.historyCourseId = courses[0].id;
+  const includedCourses = portfolio.results.filter((r) => r.includeInGpa && !r.course?.nonAcademic);
+  if (!ui.historyCourseId && courses.length > 0) {
+    ui.historyCourseId = includedCourses[0]?.course.id || courses[0].id;
+  }
 
-  let chartHtml = '<div class="muted">同步至少 2 次后自动生成持久化趋势曲线。</div>';
+  // Deduplicate snapshots by local calendar day key (keep latest entry per day)
+  const dailyMap = new Map();
+  for (const s of snapshots) {
+    if (!s) continue;
+    const dk = (typeof s.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.dayKey))
+      ? s.dayKey
+      : toLocalDayKey(s.at);
+    if (!dk) continue;
+    const prev = dailyMap.get(dk);
+    if (!prev || new Date(s.at || 0).getTime() >= new Date(prev.at || 0).getTime()) {
+      dailyMap.set(dk, { ...s, _dayKey: dk });
+    }
+  }
+  const dailySnapshots = Array.from(dailyMap.values()).sort((a, b) => a._dayKey.localeCompare(b._dayKey));
+
+  let trendHtml = '';
   if (ui.historyMode === 'gpa') {
-    const valid = snapshots.filter((s) => s.weightedGpa !== null || s.unweightedGpa !== null);
-    if (valid.length >= 2) {
-      const W = 760, H = 220, padL = 48, padR = 24, padT = 18, padB = 30;
-      const allVals = valid.flatMap((s) => [s.weightedGpa, s.unweightedGpa].filter((v) => v !== null && v !== undefined));
-      const minV = Math.max(0, Math.floor((Math.min(...allVals) - 0.1) * 10) / 10);
-      const maxV = Math.ceil((Math.max(...allVals) + 0.1) * 10) / 10;
-      const span = Math.max(0.1, maxV - minV);
-      const xOf = (i) => padL + (i / (valid.length - 1)) * (W - padL - padR);
-      const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
-      const lineFor = (key) => valid.map((s, i) => (s[key] !== null && s[key] !== undefined ? { x: xOf(i), y: yOf(s[key]), v: s[key], at: s.at } : null)).filter(Boolean);
-      const wPts = lineFor('weightedGpa');
-      const uwPts = lineFor('unweightedGpa');
-      const toPath = (pts) => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-
-      chartHtml = `
-        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="总 GPA 趋势图">
-          ${[minV, (minV + maxV) / 2, maxV].map((v) => `
-            <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
-            <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(2)}</text>
-          `).join('')}
-          ${uwPts.length >= 2 ? `<path d="${toPath(uwPts)}" fill="none" stroke="var(--preap)" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round" />` : ''}
-          ${wPts.length >= 2 ? `<path d="${toPath(wPts)}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" />` : ''}
-          ${uwPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--surface)" stroke="var(--preap)" stroke-width="2"><title>未加权 ${new Date(p.at).toLocaleDateString('zh-CN')}: ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
-          ${wPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.2"><title>加权 ${new Date(p.at).toLocaleDateString('zh-CN')}: ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
-          <text x="${padL}" y="${H - 8}" font-size="10.5" fill="var(--muted)">${new Date(valid[0].at).toLocaleDateString('zh-CN')}</text>
-          <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10.5" fill="var(--muted)">${new Date(valid[valid.length - 1].at).toLocaleDateString('zh-CN')}</text>
-        </svg>
-        <div class="row" style="margin-top:8px;font-size:11.5px;color:var(--muted);">
-          <span><i style="display:inline-block;width:12px;height:3px;background:var(--accent);vertical-align:middle;margin-right:5px;"></i>加权 GPA</span>
-          <span><i style="display:inline-block;width:12px;height:2px;border-top:2px dashed var(--preap);vertical-align:middle;margin-right:5px;"></i>未加权 GPA</span>
+    const valid = dailySnapshots.filter((s) => s.weightedGpa !== null || s.unweightedGpa !== null);
+    if (valid.length <= 1) {
+      const snap = valid[0] || null;
+      const benchDate = snap?._dayKey || todayKey;
+      const benchGpa = rulesOk && portfolio.primaryGpa !== null
+        ? fmtGpa(portfolio.primaryGpa, rules)
+        : (snap ? fmtGpa(isUnweighted ? (snap.unweightedGpa ?? snap.weightedGpa) : (snap.weightedGpa ?? snap.unweightedGpa), rules) : '—');
+      trendHtml = `
+        <div class="benchmark-card">
+          <div class="benchmark-copy">
+            <div class="benchmark-title">
+              <span>今日基准已建立</span>
+              <span class="pill pill-accent">${isUnweighted ? '无加权' : (effectiveWeightingMode === 'table' ? '独立加权表' : '累加加权')}</span>
+            </div>
+            <div class="muted">后续每天首次同步或成绩变动后，将自动按日累积快照并绘制趋势曲线。</div>
+          </div>
+          <div class="benchmark-stats">
+            <div class="benchmark-stat">
+              <div class="benchmark-stat-l">基准日期</div>
+              <div class="benchmark-stat-v" style="font-size:17px;">${esc(fmtDaySlash(benchDate))}</div>
+            </div>
+            <div class="benchmark-stat">
+              <div class="benchmark-stat-l">当前 GPA</div>
+              <div class="benchmark-stat-v" style="color:var(--accent-ink);">${esc(benchGpa)}</div>
+            </div>
+            <div class="benchmark-stat">
+              <div class="benchmark-stat-l">计入课程</div>
+              <div class="benchmark-stat-v">${includedCourses.length}<span class="muted" style="font-size:12px;font-weight:500;"> 门</span></div>
+            </div>
+          </div>
         </div>
       `;
+    } else {
+      const W = 760, H = 220, padL = 50, padR = 26, padT = 18, padB = 32;
+      const xOf = (i) => padL + (i / (valid.length - 1)) * (W - padL - padR);
+      const toPath = (pts) => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+      const labelIndices = valid.length <= 7
+        ? valid.map((_, i) => i)
+        : [0, Math.floor((valid.length - 1) / 2), valid.length - 1];
+
+      if (isUnweighted) {
+        const pts = valid
+          .map((s, i) => {
+            const v = toNum(s.unweightedGpa ?? s.weightedGpa, null);
+            return v !== null ? { i, v, dayKey: s._dayKey } : null;
+          })
+          .filter(Boolean);
+        const vals = pts.map((p) => p.v);
+        const minV = Math.max(0, Math.floor((Math.min(...vals) - 0.1) * 10) / 10);
+        const maxV = Math.ceil((Math.max(...vals) + 0.1) * 10) / 10;
+        const span = Math.max(0.1, maxV - minV);
+        const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
+        const plotted = pts.map((p) => ({ ...p, x: xOf(p.i), y: yOf(p.v) }));
+
+        trendHtml = `
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="每日 GPA 趋势图">
+            ${[minV, (minV + maxV) / 2, maxV].map((v) => `
+              <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
+              <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(2)}</text>
+            `).join('')}
+            ${plotted.length >= 2 ? `<path d="${toPath(plotted)}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />` : ''}
+            ${plotted.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.2"><title>${esc(fmtDaySlash(p.dayKey))} · GPA ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
+            ${labelIndices.map((idx) => {
+              const anchor = idx === 0 ? 'start' : (idx === valid.length - 1 ? 'end' : 'middle');
+              return `<text x="${xOf(idx)}" y="${H - 8}" text-anchor="${anchor}" font-size="10.5" fill="var(--muted)">${esc(fmtDayShort(valid[idx]._dayKey))}</text>`;
+            }).join('')}
+          </svg>
+        `;
+      } else {
+        const allVals = valid.flatMap((s) => [s.weightedGpa, s.unweightedGpa].filter((v) => v !== null && v !== undefined));
+        const minV = Math.max(0, Math.floor((Math.min(...allVals) - 0.1) * 10) / 10);
+        const maxV = Math.ceil((Math.max(...allVals) + 0.1) * 10) / 10;
+        const span = Math.max(0.1, maxV - minV);
+        const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
+        const lineFor = (key) => valid
+          .map((s, i) => (s[key] !== null && s[key] !== undefined ? { x: xOf(i), y: yOf(s[key]), v: s[key], dayKey: s._dayKey } : null))
+          .filter(Boolean);
+        const wPts = lineFor('weightedGpa');
+        const uwPts = lineFor('unweightedGpa');
+
+        trendHtml = `
+          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="每日 GPA 趋势图">
+            ${[minV, (minV + maxV) / 2, maxV].map((v) => `
+              <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
+              <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(2)}</text>
+            `).join('')}
+            ${uwPts.length >= 2 ? `<path d="${toPath(uwPts)}" fill="none" stroke="var(--preap)" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round" />` : ''}
+            ${wPts.length >= 2 ? `<path d="${toPath(wPts)}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" />` : ''}
+            ${uwPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--surface)" stroke="var(--preap)" stroke-width="2"><title>未加权 ${esc(fmtDaySlash(p.dayKey))}: ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
+            ${wPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.2"><title>加权 ${esc(fmtDaySlash(p.dayKey))}: ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
+            ${labelIndices.map((idx) => {
+              const anchor = idx === 0 ? 'start' : (idx === valid.length - 1 ? 'end' : 'middle');
+              return `<text x="${xOf(idx)}" y="${H - 8}" text-anchor="${anchor}" font-size="10.5" fill="var(--muted)">${esc(fmtDayShort(valid[idx]._dayKey))}</text>`;
+            }).join('')}
+          </svg>
+          <div class="row" style="margin-top:8px;font-size:11.5px;color:var(--muted);">
+            <span><i style="display:inline-block;width:12px;height:3px;background:var(--accent);vertical-align:middle;margin-right:5px;"></i>加权 GPA</span>
+            <span><i style="display:inline-block;width:12px;height:2px;border-top:2px dashed var(--preap);vertical-align:middle;margin-right:5px;"></i>未加权 GPA</span>
+          </div>
+        `;
+      }
     }
   } else {
     const cid = ui.historyCourseId;
-    const pts = snapshots
-      .map((s) => ({ at: s.at, v: toNum(s.coursePercents?.[cid], null) }))
+    const pts = dailySnapshots
+      .map((s) => ({ dayKey: s._dayKey, v: toNum(s.coursePercents?.[cid], null) }))
       .filter((p) => p.v !== null);
-    if (pts.length >= 2) {
-      const W = 760, H = 220, padL = 48, padR = 24, padT = 18, padB = 30;
+    if (pts.length <= 1) {
+      const courseRes = portfolio.results.find((r) => r.course.id === cid);
+      const curPct = pts[0]?.v ?? toNum(courseRes?.course.overallPercent, courseRes?.currentPercent);
+      const curBand = scoreToBand(curPct, rules);
+      trendHtml = `
+        <div class="benchmark-card">
+          <div class="benchmark-copy">
+            <div class="benchmark-title">
+              <span>${esc(courseRes?.course.name || '单科')} · 今日基准已建立</span>
+            </div>
+            <div class="muted">跨多日同步后将自动绘制本课程每日总评变化曲线。</div>
+          </div>
+          <div class="benchmark-stats">
+            <div class="benchmark-stat">
+              <div class="benchmark-stat-l">基准日期</div>
+              <div class="benchmark-stat-v" style="font-size:17px;">${esc(fmtDaySlash(pts[0]?.dayKey || todayKey))}</div>
+            </div>
+            <div class="benchmark-stat">
+              <div class="benchmark-stat-l">当前总评</div>
+              <div class="benchmark-stat-v" style="color:var(--accent-ink);">${fmtPct(curPct, rules)}</div>
+            </div>
+            <div class="benchmark-stat">
+              <div class="benchmark-stat-l">当前等级</div>
+              <div class="benchmark-stat-v">${esc(curBand?.label || '—')}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      const W = 760, H = 220, padL = 50, padR = 26, padT = 18, padB = 32;
       const vals = pts.map((p) => p.v);
       const minV = Math.max(0, Math.floor((Math.min(...vals) - 2) / 2) * 2);
       const maxV = Math.min(100, Math.ceil((Math.max(...vals) + 2) / 2) * 2);
@@ -1377,32 +1862,138 @@ function renderHistoryTab(el) {
       const xOf = (i) => padL + (i / (pts.length - 1)) * (W - padL - padR);
       const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
       const dPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(' ');
-      chartHtml = `
+      const labelIndices = pts.length <= 7
+        ? pts.map((_, i) => i)
+        : [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
+      trendHtml = `
         <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="单科总评趋势图">
           ${[minV, (minV + maxV) / 2, maxV].map((v) => `
             <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
             <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(0)}%</text>
           `).join('')}
-          <path d="${dPath}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" />
-          ${pts.map((p, i) => `<circle cx="${xOf(i)}" cy="${yOf(p.v)}" r="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.2"><title>${new Date(p.at).toLocaleDateString('zh-CN')}: ${fmtPct(p.v, rules)}</title></circle>`).join('')}
-          <text x="${padL}" y="${H - 8}" font-size="10.5" fill="var(--muted)">${new Date(pts[0].at).toLocaleDateString('zh-CN')}</text>
-          <text x="${W - padR}" y="${H - 8}" text-anchor="end" font-size="10.5" fill="var(--muted)">${new Date(pts[pts.length - 1].at).toLocaleDateString('zh-CN')}</text>
+          <path d="${dPath}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />
+          ${pts.map((p, i) => `<circle cx="${xOf(i)}" cy="${yOf(p.v)}" r="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="2.2"><title>${esc(fmtDaySlash(p.dayKey))}: ${fmtPct(p.v, rules)}</title></circle>`).join('')}
+          ${labelIndices.map((idx) => {
+            const anchor = idx === 0 ? 'start' : (idx === pts.length - 1 ? 'end' : 'middle');
+            return `<text x="${xOf(idx)}" y="${H - 8}" text-anchor="${anchor}" font-size="10.5" fill="var(--muted)">${esc(fmtDayShort(pts[idx].dayKey))}</text>`;
+          }).join('')}
         </svg>
       `;
-    } else {
-      chartHtml = '<div class="muted">该课程在历史快照中的有效数据点少于 2 个，同步更多次后将自动绘制。</div>';
     }
   }
 
-  const filteredEvents = events.filter((ev) => ui.eventFilter === 'all' || ev.type === ui.eventFilter);
+  // Centerpiece: 各科总评横向对比标尺图
+  const rulerItems = includedCourses
+    .map((r) => {
+      const pct = toNum(r.course.overallPercent, r.currentPercent);
+      if (pct === null) return null;
+      return {
+        id: r.course.id,
+        name: r.course.name,
+        shortName: shortCourseName(r.course.name, 22),
+        track: r.track,
+        pct,
+        band: scoreToBand(pct, rules),
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.pct - a.pct);
+
+  let rulerHtml = '<div class="changes-empty">暂无包含总评百分比的计入 GPA 课程。</div>';
+  if (rulerItems.length > 0) {
+    const { xMin, xMax, refThresholds } = computeRulerScale(rulerItems, rules);
+    const W = 820;
+    const padL = 186;
+    const padR = 118;
+    const padT = 36;
+    const padB = 28;
+    const rowH = 38;
+    const barH = 18;
+    const chartW = W - padL - padR;
+    const H = padT + rulerItems.length * rowH + padB;
+    const xPos = (val) => {
+      const clamped = Math.max(xMin, Math.min(xMax, val));
+      return padL + ((clamped - xMin) / Math.max(1, xMax - xMin)) * chartW;
+    };
+
+    // Place threshold labels without overlapping horizontally
+    let lastLabelX = -100;
+    const visibleRefs = refThresholds
+      .slice()
+      .sort((a, b) => a.threshold - b.threshold)
+      .map((t) => {
+        const x = xPos(t.threshold);
+        const showLabel = x - lastLabelX >= 68;
+        if (showLabel) lastLabelX = x;
+        return { ...t, x, showLabel };
+      });
+
+    rulerHtml = `
+      <div class="ruler-wrap">
+        <svg class="ruler-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="各科总评横向对比标尺图">
+          <!-- Baseline axis ticks -->
+          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="var(--border-strong)" stroke-width="1" />
+          <line x1="${padL + chartW}" y1="${padT}" x2="${padL + chartW}" y2="${H - padB}" stroke="var(--border)" stroke-width="1" />
+          <text x="${padL}" y="${H - 8}" text-anchor="start" font-size="10.5" fill="var(--muted)">${xMin}%</text>
+          <text x="${padL + chartW}" y="${H - 8}" text-anchor="end" font-size="10.5" fill="var(--muted)">100%</text>
+
+          <!-- Course bars -->
+          ${rulerItems.map((item, idx) => {
+            const ry = padT + idx * rowH;
+            const by = ry + (rowH - barH) / 2;
+            const bw = Math.max(6, xPos(item.pct) - padL);
+            const barColor = item.band?.color || '#0d9488';
+            const badgeText = item.band?.label || '—';
+            return `
+              <g class="ruler-bar-row" data-jump-course="${esc(item.id)}">
+                <title>${esc(item.name)}：${fmtPct(item.pct, rules)} (${esc(badgeText)}) · 点击打开反推工作台</title>
+                <rect class="ruler-row-bg" x="4" y="${ry + 2}" width="${W - 8}" height="${rowH - 4}" rx="7" fill="transparent" />
+                <text x="${padL - 12}" y="${by + barH / 2 + 4.5}" text-anchor="end" font-size="12" font-weight="600" fill="var(--ink)">${esc(item.shortName)}</text>
+                <rect x="${padL}" y="${by}" width="${chartW}" height="${barH}" rx="9" fill="var(--surface-subtle)" />
+                <rect x="${padL}" y="${by}" width="${bw.toFixed(1)}" height="${barH}" rx="9" fill="${esc(barColor)}" fill-opacity="0.88" />
+                <text x="${padL + chartW + 12}" y="${by + barH / 2 + 4.5}" text-anchor="start" font-size="12" font-weight="750" fill="var(--ink)" style="font-variant-numeric:tabular-nums;">${fmtPct(item.pct, rules)}</text>
+                <rect x="${padL + chartW + 72}" y="${by}" width="38" height="${barH}" rx="9" fill="${esc(barColor)}" fill-opacity="0.16" />
+                <text x="${padL + chartW + 91}" y="${by + barH / 2 + 4}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${esc(barColor)}">${esc(badgeText)}</text>
+              </g>
+            `;
+          }).join('')}
+
+          <!-- Dynamic dashed grade threshold reference lines -->
+          ${visibleRefs.map((ref) => `
+            <g pointer-events="none">
+              <line x1="${ref.x.toFixed(1)}" y1="${padT - 6}" x2="${ref.x.toFixed(1)}" y2="${H - padB}" stroke="${esc(ref.color)}" stroke-width="1.4" stroke-dasharray="4 3" stroke-opacity="0.72" />
+              ${ref.showLabel ? `
+                <rect x="${(ref.x - 31).toFixed(1)}" y="4" width="62" height="20" rx="10" fill="var(--surface)" stroke="${esc(ref.color)}" stroke-opacity="0.45" />
+                <text x="${ref.x.toFixed(1)}" y="17.5" text-anchor="middle" font-size="10" font-weight="700" fill="${esc(ref.color)}">${esc(ref.label)} ${ref.threshold}%</text>
+              ` : ''}
+            </g>
+          `).join('')}
+        </svg>
+      </div>
+    `;
+  }
+
+  // High-signal grade changes ONLY, grouped by local calendar day
+  const gradeEvents = events
+    .filter(isHighSignalGradeEvent)
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+  const eventsByDay = new Map();
+  for (const ev of gradeEvents) {
+    const dk = toLocalDayKey(ev.createdAt) || todayKey;
+    if (!eventsByDay.has(dk)) eventsByDay.set(dk, []);
+    eventsByDay.get(dk).push(ev);
+  }
+  const eventDayGroups = Array.from(eventsByDay.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  const hasUnreadGrade = gradeEvents.some((e) => !e.read);
 
   el.innerHTML = `
     <div class="stack">
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">${ui.historyMode === 'gpa' ? '总 GPA 趋势快照' : '单科总评趋势快照'}</h2>
-            <div class="muted">累计 ${snapshots.length} 个本地存档点</div>
+            <h2 class="card-title">${ui.historyMode === 'gpa' ? '每日 GPA 趋势' : '每日单科总评趋势'}</h2>
+            <div class="muted">按本地日历每日保留最新存档 · 当前共 ${dailySnapshots.length} 个日级快照</div>
           </div>
           <div class="row">
             ${ui.historyMode === 'course' && courses.length > 0 ? `
@@ -1416,35 +2007,58 @@ function renderHistoryTab(el) {
             </div>
           </div>
         </div>
-        ${chartHtml}
+        ${trendHtml}
       </div>
 
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">变动监控日志</h2>
-            <div class="muted">自动对比每次同步：新作业、DDL 变更、新出分、改分、分类均分、总评变动、评语与状态</div>
+            <h2 class="card-title">各科总评横向对比标尺图</h2>
+            <div class="muted">仅展示计入 GPA 学术课程（按总评高 → 低排序）· 虚线按当前评分规则动态绘制等级门槛</div>
           </div>
-          <button class="btn btn-xs" id="btn-read-all" type="button">全部标记已读</button>
+          ${rulesOk ? `<span class="pill pill-accent">${esc(rules?.name || '当前规则')}</span>` : ''}
         </div>
-        <div class="chip-row" style="margin-bottom:12px;">
-          ${Object.entries(EVENT_TYPE_LABELS).map(([k, label]) => {
-            const cnt = k === 'all' ? events.length : events.filter((e) => e.type === k).length;
-            return `<button class="chip-btn ${ui.eventFilter === k ? 'active' : ''}" data-ef="${k}" type="button">${label}${cnt > 0 ? ` (${cnt})` : ''}</button>`;
-          }).join('')}
+        ${rulerHtml}
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">成绩与总评变动记录</h2>
+            <div class="muted">已过滤日常作业创建与 DDL 变更，仅保留出分、改分、总评变动与教师评语</div>
+          </div>
+          ${hasUnreadGrade ? '<button class="btn btn-xs" id="btn-read-all" type="button">全部标记已读</button>' : ''}
         </div>
-        ${filteredEvents.length === 0
-          ? '<div class="muted">该筛选下暂无变动记录。</div>'
-          : filteredEvents.map((ev) => `
-            <div class="list-row">
-              <div class="list-main">
-                <div class="list-title">${esc(ev.title)}</div>
-                <div class="list-sub">
-                  <span class="pill" style="margin-right:5px;">${esc(EVENT_TYPE_LABELS[ev.type] || ev.type)}</span>
-                  ${esc(ev.detail || '')} · ${new Date(ev.createdAt).toLocaleString('zh-CN')}
-                </div>
+        ${eventDayGroups.length === 0
+          ? '<div class="changes-empty">暂无成绩或总评变动记录 — 后续出分、总评变化或教师评语将按天汇总在此</div>'
+          : eventDayGroups.map(([dk, items]) => `
+            <div class="changes-day-group">
+              <div class="changes-day-head">
+                <span>${esc(fmtDaySlash(dk))}</span>
+                ${dk === todayKey ? '<span class="pill pill-accent">今天</span>' : ''}
+                <span class="muted" style="margin-left:auto;font-weight:500;">${items.length} 条变动</span>
               </div>
-              <span class="pill ${ev.severity === 'positive' ? 'pill-positive' : (ev.severity === 'warning' ? 'pill-warn' : '')}">${ev.read ? '已读' : 'NEW'}</span>
+              ${items.map((ev) => {
+                const delta = getEventDeltaPill(ev);
+                const tStr = ev.createdAt
+                  ? new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+                  : '';
+                return `
+                  <div class="change-row">
+                    <div class="change-main">
+                      <div class="change-title">${esc(ev.title)}</div>
+                      <div class="change-sub">
+                        <span class="pill ${delta.cls}">${esc(delta.text)}</span>
+                        ${ev.detail ? `<span>${esc(ev.detail)}</span>` : ''}
+                      </div>
+                    </div>
+                    <div class="row" style="flex-shrink:0;">
+                      ${tStr ? `<span class="muted tabnum">${esc(tStr)}</span>` : ''}
+                      ${!ev.read ? '<span class="pill pill-accent">NEW</span>' : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
             </div>
           `).join('')}
       </div>
@@ -1459,10 +2073,15 @@ function renderHistoryTab(el) {
     ui.historyCourseId = e.target.value;
     renderHistoryTab(el);
   });
-  el.querySelectorAll('[data-ef]').forEach((b) => b.addEventListener('click', () => {
-    ui.eventFilter = b.dataset.ef;
-    renderHistoryTab(el);
-  }));
+  el.querySelectorAll('[data-jump-course]').forEach((row) => {
+    row.addEventListener('click', () => {
+      ui.selectedCourseId = row.dataset.jumpCourse;
+      goTab('gpa');
+      setTimeout(() => {
+        document.getElementById('deep-workbench')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 40);
+    });
+  });
   el.querySelector('#btn-read-all')?.addEventListener('click', async () => {
     await api('/api/events/read', { method: 'POST', body: {} });
     toast('已全部标记已读');

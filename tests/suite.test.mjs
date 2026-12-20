@@ -22,6 +22,7 @@ import { resolveClassNow } from '../shared/schedule.js';
 import { exportTasksToIcs } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 import { createAppServer } from '../server/index.mjs';
+import { LocalStore, toLocalDayKey } from '../server/store.mjs';
 
 test('BNDS profile classifies AP / PreAP / DD / CNCC / PE accurately', () => {
   const chem = BNDS_AP_NEWUI_PROFILE.classifyCourse('AP AP Chemistry 10 - AP00CHE01 (Grade 10)');
@@ -180,10 +181,21 @@ test('diffSnapshots detects overall change, category graded, new grade, new comm
       { id: 't2', title: 'Review', courseId: '1', status: 'upcoming', score: null, maxScore: 100, dueDate: '2026-12-30T00:00:00Z' },
     ],
   };
+  const fixedNow = new Date('2026-12-20T12:00:00Z');
   assert.equal(isNotAssessed(prev.tasks[0]), true);
-  assert.equal(classifyTaskBucket(prev.tasks[0]), 'done');
+  // Future "Not Assessed Yet" (even if marked submitted) stays active in DDL radar
+  assert.equal(classifyTaskBucket(prev.tasks[0], {}, fixedNow), 'today');
+  assert.equal(
+    classifyTaskBucket({ ...prev.tasks[0], dueDate: '2026-12-25T15:00:00Z' }, {}, fixedNow),
+    'week',
+  );
+  // Past "Not Assessed Yet" marked submitted stays done
+  assert.equal(
+    classifyTaskBucket({ ...prev.tasks[0], dueDate: '2026-12-10T15:00:00Z' }, {}, fixedNow),
+    'done',
+  );
 
-  const evs = diffSnapshots(prev, next);
+  const evs = diffSnapshots(prev, next, fixedNow);
   const types = new Set(evs.map((e) => e.type));
   assert.ok(types.has('course_overall_changed'));
   assert.ok(types.has('category_graded'));
@@ -191,6 +203,24 @@ test('diffSnapshots detects overall change, category graded, new grade, new comm
   assert.ok(types.has('new_comment'));
   assert.ok(types.has('task_status_changed'));
   assert.ok(types.has('new_task'));
+  assert.equal(evs.find((e) => e.type === 'course_overall_changed').category, 'grade');
+  assert.equal(evs.find((e) => e.type === 'new_task').category, 'ddl');
+
+  // Bulk new_task flood (>8) and noisy Not Assessed Yet status flips are suppressed
+  const manyTasks = Array.from({ length: 12 }, (_, i) => ({
+    id: `bulk-${i}`,
+    title: `Task ${i}`,
+    courseId: '1',
+    status: 'upcoming',
+    dueDate: '2026-12-28T00:00:00Z',
+  }));
+  const floodEvs = diffSnapshots(
+    { courses: prev.courses, tasks: [{ id: 'na1', title: 'Essay', courseId: '1', status: 'submitted', statusText: 'Not Assessed Yet', dueDate: '2026-12-28T00:00:00Z' }] },
+    { courses: prev.courses, tasks: [{ id: 'na1', title: 'Essay', courseId: '1', status: 'upcoming', statusText: 'Not Assessed Yet', dueDate: '2026-12-28T00:00:00Z' }, ...manyTasks] },
+    fixedNow,
+  );
+  assert.equal(floodEvs.filter((e) => e.type === 'new_task').length, 0);
+  assert.equal(floodEvs.filter((e) => e.type === 'task_status_changed').length, 0);
 });
 
 test('Collector parser handles non-table flex/grid Task Category Averages with standalone dash and truncated tooltip', () => {
@@ -395,4 +425,235 @@ test('schedule and iCal helpers work cleanly', () => {
   assert.equal(res.current?.courseName, 'AP Chemistry 10');
   assert.equal(res.next?.courseName, 'AP Calculus BC 10');
   assert.ok(exportTasksToIcs(sample.tasks).includes('VEVENT'));
+});
+
+test('v0.4.0 parser: spaceless Dec21/Sep30 badges, skips Submit Coursework, keeps future Not Assessed Yet upcoming', () => {
+  const bundled = fs.readFileSync(path.resolve('extension/content.js'), 'utf8');
+  const marker = '/* ==================== 极简克制的页内胶囊按钮 ==================== */';
+  const idx = bundled.indexOf(marker);
+  assert.ok(idx > 0);
+  const scriptSrc = `${bundled.slice(0, idx)}\nthis.__parseBadge = parseMonthDayBadge;\nthis.__parseTasks = parseCoreTasks;\n})();`;
+
+  const makeNode = ({ tag = 'DIV', text = '', href = '', cls = '', children = [] }) => {
+    const node = {
+      tagName: tag,
+      className: cls,
+      textContent: text,
+      children,
+      parentElement: null,
+      getAttribute: (k) => (k === 'href' ? href : ''),
+      matches: (sel) => {
+        if (sel.includes('a[href')) return tag === 'A' && href.includes('/core_tasks/');
+        return false;
+      },
+      closest: (sel) => {
+        let cur = node;
+        while (cur) {
+          if (sel.includes('core-task') && /task-card/.test(cur.className || '')) return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(node);
+        if (sel.includes('a[href*="/core_tasks/"]')) {
+          return out.filter((n) => n.tagName === 'A' && n.getAttribute('href').includes('/core_tasks/'));
+        }
+        if (sel.includes('badge') || sel.includes('pill') || sel.includes('tag') || sel.includes('chip')) {
+          return out.filter((n) => /(badge|pill|tag|chip)/i.test(n.className || ''));
+        }
+        if (sel.includes('status') || sel.includes('grade') || sel.includes('score')) {
+          return out.filter((n) => /(status|grade|score|mark)/i.test(n.className || ''));
+        }
+        if (sel === 'h1, h2, h3, h4, h5, h6') {
+          return out.filter((n) => /^H[1-6]$/.test(n.tagName));
+        }
+        return [];
+      },
+      querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
+    };
+    for (const ch of children) ch.parentElement = node;
+    return node;
+  };
+
+  const futureBadge = 'Dec25';
+  const card1 = makeNode({
+    cls: 'task-card',
+    children: [
+      makeNode({ tag: 'SPAN', cls: 'badge', text: futureBadge }),
+      makeNode({ tag: 'SPAN', cls: 'tag', text: 'Quizzes' }),
+      makeNode({ tag: 'A', href: '/student/classes/10000101/core_tasks/5001', text: 'Unit Quiz 4' }),
+      makeNode({ tag: 'SPAN', cls: 'status', text: 'Not Assessed Yet' }),
+      makeNode({ tag: 'A', href: '/student/classes/10000101/core_tasks/5001', text: 'Submit Coursework' }),
+    ],
+  });
+  const cardDup = makeNode({
+    cls: 'task-card',
+    children: [
+      makeNode({ tag: 'SPAN', cls: 'badge', text: 'Dec25' }),
+      makeNode({ tag: 'A', href: '/student/classes/10000101/core_tasks/5002', text: 'Unit Quiz 4' }),
+      makeNode({ tag: 'SPAN', cls: 'status', text: 'Not Assessed Yet' }),
+    ],
+  });
+  const mockDoc = makeNode({ tag: 'BODY', children: [card1, cardDup] });
+
+  const ctx = {
+    console, URL, Date, RegExp, Map, Set, Array, Object, String, Number, Math, JSON,
+    location: { origin: 'https://bnds.managebac.cn', pathname: '/student/classes/10000101/core_tasks', href: 'https://bnds.managebac.cn/student/classes/10000101/core_tasks', hash: '' },
+    document: mockDoc,
+    chrome: { runtime: { onMessage: { addListener: () => {} }, sendMessage: () => {} } },
+  };
+  vm.runInNewContext(scriptSrc, ctx);
+
+  // Use a fixed Date subclass isn't needed for basic format check
+  const dec21 = ctx.__parseBadge('Dec21');
+  const sep30 = ctx.__parseBadge('Sep30');
+  assert.ok(dec21 && dec21.includes('-12-21'));
+  assert.ok(sep30 && sep30.includes('-09-30'));
+  assert.equal(ctx.__parseBadge('Dec99'), null);
+
+  const tasks = ctx.__parseTasks(mockDoc, 'https://bnds.managebac.cn', '10000101');
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].title, 'Unit Quiz 4');
+  assert.equal(tasks[0].categoryName, 'Quizzes');
+  assert.equal(tasks[0].status, 'upcoming');
+  assert.ok(tasks[0].dueDate && tasks[0].dueDate.includes('-12-25'));
+});
+
+test('v0.4.0 LocalStore: daily snapshot dedupe, unweighted unification & self-healing', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-heal-'));
+  const dbPath = path.join(tmpDir, 'db.json');
+  try {
+    const now = new Date();
+    const todayKey = toLocalDayKey(now);
+    const futureDate = new Date(now.getTime() + 3 * 86400000);
+    const futureMonthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const futureBadge = `${futureMonthNames[futureDate.getMonth()]}${futureDate.getDate()}`;
+    const earlierToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0).toISOString();
+    const laterToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 11, 30, 0).toISOString();
+
+    const dirtyDb = {
+      version: 2,
+      profileId: 'bnds-ap-newui',
+      dataset: {
+        source: 'live',
+        syncedAt: laterToday,
+        courses: [
+          {
+            id: 'c1',
+            name: 'AP Chemistry 10',
+            track: 'ap',
+            includeInGpa: true,
+            overallPercent: 95.5,
+            overallLetter: 'A+',
+            categories: [{ id: 'cat1', name: 'Tests', weight: 100, average: 95.5 }],
+          },
+          {
+            id: 'c2',
+            name: 'Self Study',
+            track: 'cncc',
+            includeInGpa: true,
+            overallPercent: null,
+            categories: [],
+          },
+          {
+            id: 'c3',
+            name: 'Grade 10 SS',
+            track: 'cncc',
+            includeInGpa: true,
+            overallPercent: null,
+            categories: [],
+          },
+        ],
+        tasks: [
+          {
+            id: 'junk1',
+            courseId: 'c1',
+            title: 'Submit Coursework',
+            status: 'submitted',
+            dueDate: null,
+            categoryName: '',
+          },
+          {
+            id: 't1',
+            courseId: 'c1',
+            title: 'Upcoming Lab',
+            status: 'submitted',
+            statusText: 'Not Assessed Yet',
+            dueDate: null,
+            categoryName: futureBadge,
+          },
+        ],
+        timetable: [],
+      },
+      snapshots: [
+        { at: earlierToday, weightedGpa: 4.9, unweightedGpa: 4.3, courseOveralls: { c1: 95.0 } },
+        { at: laterToday, weightedGpa: 4.8, unweightedGpa: 4.3, courseOveralls: { c1: 95.5 } },
+      ],
+      events: [
+        ...Array.from({ length: 18 }, (_, i) => ({
+          id: `nt-${i}`,
+          type: 'new_task',
+          at: earlierToday,
+          title: `Historical Task ${i}`,
+        })),
+        {
+          id: 'gr-1',
+          type: 'course_overall_changed',
+          at: laterToday,
+          courseId: 'c1',
+          courseName: 'AP Chemistry 10',
+          from: 95.0,
+          to: 95.5,
+        },
+      ],
+      localDone: {},
+      manualTasks: [],
+      settings: {
+        theme: 'light',
+        useWeightedGpa: false,
+        gpaRulesCompleted: true,
+        gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43),
+        courseOverrides: {},
+      },
+    };
+    fs.writeFileSync(dbPath, JSON.stringify(dirtyDb, null, 2));
+
+    const store = new LocalStore(tmpDir);
+    const st = store.getState();
+
+    // Daily snapshot dedupe + unweighted unification
+    assert.equal(st.snapshots.length, 1);
+    assert.equal(toLocalDayKey(st.snapshots[0].at), todayKey);
+    assert.equal(st.snapshots[0].weightedGpa, st.snapshots[0].unweightedGpa);
+
+    // Junk task dropped, badge moved to dueDate & cleared from categoryName, future Not Assessed Yet -> upcoming
+    assert.equal(st.dataset.tasks.length, 1);
+    assert.equal(st.dataset.tasks[0].id, 't1');
+    assert.equal(st.dataset.tasks[0].categoryName, '');
+    assert.ok(st.dataset.tasks[0].dueDate);
+    assert.equal(st.dataset.tasks[0].status, 'upcoming');
+
+    // Non-academic courses excluded
+    const selfStudy = st.dataset.courses.find((c) => c.id === 'c2');
+    const gradeSs = st.dataset.courses.find((c) => c.id === 'c3');
+    assert.equal(selfStudy.nonAcademic, true);
+    assert.equal(selfStudy.includeInGpa, false);
+    assert.equal(gradeSs.nonAcademic, true);
+    assert.equal(gradeSs.includeInGpa, false);
+
+    // Bulk new_task spam pruned while grade event preserved & tagged
+    assert.equal(st.events.length, 1);
+    assert.equal(st.events[0].type, 'course_overall_changed');
+    assert.equal(st.events[0].category, 'grade');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

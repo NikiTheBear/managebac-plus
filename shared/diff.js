@@ -7,7 +7,18 @@ import { roundTo, toNum } from './grading.js';
 export function isNotAssessed(task) {
   if (!task) return false;
   if (task.status === 'not_assessed') return true;
-  return /not\s+assessed/i.test(String(task.statusText || '').trim());
+  const text = `${task.rawStatus || ''} ${task.statusText || ''}`.trim();
+  return /not\s+assessed(\s+yet)?/i.test(text);
+}
+
+function parseDueMs(dueDate) {
+  if (!dueDate) return NaN;
+  const raw = String(dueDate).trim();
+  const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (dateOnly) {
+    return new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 23, 59, 0).getTime();
+  }
+  return new Date(raw).getTime();
 }
 
 function taskPct(t) {
@@ -22,8 +33,13 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
   if ((prev.courses || []).length === 0 && (prev.tasks || []).length === 0) return [];
 
   const events = [];
+  const statusEvents = [];
   const prevCourses = new Map((prev.courses || []).map((c) => [c.id, c]));
   const prevTasks = new Map((prev.tasks || []).map((t) => [t.id, t]));
+  const parsedNow = new Date(nowIso).getTime();
+  const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now();
+  const addedTasks = (next.tasks || []).filter((t) => !prevTasks.has(t.id));
+  const emitNewTasks = addedTasks.length <= 8;
 
   for (const c of next.courses || []) {
     const old = prevCourses.get(c.id);
@@ -35,6 +51,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
       events.push({
         id: `course_pct:${c.id}:${newPct}`,
         type: 'course_overall_changed',
+        category: 'grade',
         severity: up ? 'positive' : 'warning',
         title: `${c.name} 总评${up ? '上升' : '变动'}`,
         detail: `${oldPct.toFixed(2)}% → ${newPct.toFixed(2)}%（${up ? '+' : ''}${roundTo(newPct - oldPct, 2)}%）`,
@@ -54,6 +71,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
         events.push({
           id: `cat_new:${c.id}:${cat.name}:${nAvg}`,
           type: 'category_graded',
+          category: 'grade',
           severity: 'positive',
           title: `${c.name} · ${cat.name} 已出分`,
           detail: `当前分类均分 ${nAvg.toFixed(2)}%（权重 ${cat.weight ?? '?'}%）`,
@@ -68,18 +86,25 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
   for (const t of next.tasks || []) {
     const old = prevTasks.get(t.id);
     if (!old) {
-      events.push({
-        id: `task_new:${t.id}`,
-        type: 'new_task',
-        severity: 'info',
-        title: `新任务：${t.title}`,
-        detail: `${t.courseName || ''}${t.dueDate ? ` · 截止 ${t.dueDate.slice(0, 10)}` : ''}`,
-        courseId: t.courseId,
-        taskId: t.id,
-        url: t.url || '',
-        createdAt: nowIso,
-        read: false,
-      });
+      if (emitNewTasks) {
+        const dueMs = parseDueMs(t.dueDate);
+        const isNotStale = !Number.isFinite(dueMs) || dueMs >= nowMs - 86400000;
+        if (isNotStale) {
+          events.push({
+            id: `task_new:${t.id}`,
+            type: 'new_task',
+            category: 'ddl',
+            severity: 'info',
+            title: `新任务：${t.title}`,
+            detail: `${t.courseName || ''}${t.dueDate ? ` · 截止 ${t.dueDate.slice(0, 10)}` : ''}`,
+            courseId: t.courseId,
+            taskId: t.id,
+            url: t.url || '',
+            createdAt: nowIso,
+            read: false,
+          });
+        }
+      }
       continue;
     }
 
@@ -87,6 +112,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
       events.push({
         id: `task_due:${t.id}:${t.dueDate}`,
         type: 'due_changed',
+        category: 'ddl',
         severity: 'warning',
         title: `DDL 变更：${t.title}`,
         detail: `${old.dueDate ? old.dueDate.slice(0, 10) : '未定'} → ${t.dueDate.slice(0, 10)}`,
@@ -104,6 +130,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
       events.push({
         id: `task_grade:${t.id}:${np}`,
         type: 'new_grade',
+        category: 'grade',
         severity: np >= 90 ? 'positive' : (np < 80 ? 'warning' : 'info'),
         title: `新成绩：${t.title} (${np}%)`,
         detail: `${t.courseName || ''} · ${t.score}/${t.maxScore}`,
@@ -117,6 +144,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
       events.push({
         id: `task_chg:${t.id}:${op}_${np}`,
         type: 'grade_changed',
+        category: 'grade',
         severity: np > op ? 'positive' : 'warning',
         title: `改分：${t.title} (${op}% → ${np}%)`,
         detail: `${t.courseName || ''}`,
@@ -134,6 +162,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
       events.push({
         id: `task_comment:${t.id}:${newComment.slice(0, 32)}`,
         type: 'new_comment',
+        category: 'grade',
         severity: 'info',
         title: oldComment ? `评语更新：${t.title}` : `新评语：${t.title}`,
         detail: `${t.courseName ? `${t.courseName} · ` : ''}${newComment.slice(0, 80)}`,
@@ -152,16 +181,19 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
     const statusChanged = oldStatus !== newStatus && (oldStatus || newStatus);
     const statusTextChanged = Boolean(oldStatusText && newStatusText && oldStatusText.toLowerCase() !== newStatusText.toLowerCase())
       || isNotAssessed(old) !== isNotAssessed(t);
+    const isNoisyNotAssessedFlip = isNotAssessed(old) && isNotAssessed(t)
+      && ((oldStatus === 'submitted' && newStatus === 'upcoming') || (oldStatus === 'upcoming' && newStatus === 'submitted'));
 
-    if (statusChanged || statusTextChanged) {
+    if ((statusChanged || statusTextChanged) && !isNoisyNotAssessedFlip) {
       const oldLabel = oldStatusText || oldStatus || '未知';
       const newLabel = newStatusText || newStatus || '未知';
       const severity = newStatus === 'missing'
         ? 'warning'
         : (newStatus === 'graded' || newStatus === 'submitted' ? 'positive' : 'info');
-      events.push({
+      statusEvents.push({
         id: `task_status:${t.id}:${oldStatus || oldStatusText}_${newStatus || newStatusText}`,
         type: 'task_status_changed',
+        category: 'ddl',
         severity,
         title: `状态变更：${t.title}`,
         detail: `${t.courseName ? `${t.courseName} · ` : ''}${oldLabel} → ${newLabel}`,
@@ -174,18 +206,31 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
     }
   }
 
+  if (statusEvents.length <= 10) {
+    events.push(...statusEvents);
+  }
+
   return events;
 }
 
 export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {
   if (!task) return 'later';
-  if (localDoneMap[task.id] || task.status === 'submitted' || task.status === 'graded' || isNotAssessed(task)) return 'done';
-  if (!task.dueDate) return 'later';
-  const diffH = (new Date(task.dueDate).getTime() - now.getTime()) / 3600000;
-  if (!Number.isFinite(diffH)) return 'later';
-  if (diffH < 0) return task.status === 'missing' ? 'overdue' : 'done';
-  if (diffH <= 24) return 'today';
-  if (diffH <= 24 * 7) return 'week';
+  if (localDoneMap?.[task.id] || task.status === 'graded') return 'done';
+  if (task.status === 'missing') return 'overdue';
+
+  const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
+  const dueMs = parseDueMs(task.dueDate);
+  const hasDueDate = Number.isFinite(dueMs);
+
+  if (task.status === 'submitted' && !(hasDueDate && dueMs > nowMs && isNotAssessed(task))) {
+    return 'done';
+  }
+
+  if (!hasDueDate) return 'later';
+  const diffMs = dueMs - nowMs;
+  if (diffMs < 0) return 'overdue';
+  if (diffMs <= 24 * 3600 * 1000) return 'today';
+  if (diffMs <= 7 * 24 * 3600 * 1000) return 'week';
   return 'later';
 }
 

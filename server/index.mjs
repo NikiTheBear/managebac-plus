@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GPA_RULE_TEMPLATES, PROFILES } from '../profiles/index.js';
 import { exportTasksToIcs } from '../shared/ical.js';
-import { LocalStore } from './store.mjs';
+import { LocalStore, toLocalDayKey } from './store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -165,6 +165,7 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
       if (pathname === '/api/state' && req.method === 'GET') {
         return sendJson(res, 200, {
           ...store.getState(),
+          todayDayKey: toLocalDayKey(new Date()),
           profiles: PROFILES.map(({ classifyCourse, ...rest }) => rest),
           gpaRuleTemplates: GPA_RULE_TEMPLATES,
         });

@@ -10,6 +10,405 @@ import { createSamplePreviewDataset } from '../shared/sample-data.js';
 
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
 
+const JUNK_TASK_TITLE_RE = /^(tasks|all tasks|view all|new task|export|submit coursework|submit|view task|view submission|dropbox|edit|download|more)$/i;
+const MONTH_DAY_BADGE_RE = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})$/i;
+const NOT_ASSESSED_RE = /not\s+assessed(\s+yet)?/i;
+const NON_ACADEMIC_COURSE_RE = /\b(self\s*study|grade\s*\d+\s*ss|study\s*hall|advisory|homeroom)\b/i;
+const DEFAULT_NON_ACADEMIC_EXCLUDES = ['Self\\s*Study', 'Grade\\s*\\d+\\s*SS'];
+const MONTH_MAP = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+const TASK_STATUS_RANK = {
+  graded: 4,
+  missing: 3,
+  upcoming: 2,
+  submitted: 1,
+};
+const BULK_NOISE_EVENT_TYPES = new Set(['new_task', 'task_status_changed', 'due_changed']);
+const GRADE_EVENT_TYPES = new Set([
+  'course_overall_changed',
+  'category_graded',
+  'new_grade',
+  'grade_changed',
+  'new_comment',
+]);
+
+/**
+ * 将 Date / ISO 字符串 / YYYY-MM-DD 转为本地日历键 YYYY-MM-DD（避免 +08:00 等时区的 UTC 偏移）
+ */
+export function toLocalDayKey(isoOrDate) {
+  if (isoOrDate === null || isoOrDate === undefined || isoOrDate === '') return '';
+  if (typeof isoOrDate === 'string') {
+    const trimmed = isoOrDate.trim();
+    if (!trimmed) return '';
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (dateOnly) {
+      const y = Number(dateOnly[1]);
+      const m = Number(dateOnly[2]);
+      const d = Number(dateOnly[3]);
+      const check = new Date(y, m - 1, d);
+      if (check.getFullYear() === y && check.getMonth() === m - 1 && check.getDate() === d) {
+        return trimmed;
+      }
+      return '';
+    }
+    const dt = new Date(trimmed);
+    if (Number.isNaN(dt.getTime())) return '';
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
+  const dt = isoOrDate instanceof Date ? isoOrDate : new Date(isoOrDate);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function inferMonthDayDueDate(badgeText, now = new Date()) {
+  const m = MONTH_DAY_BADGE_RE.exec(String(badgeText || '').trim());
+  if (!m) return null;
+  const monKey = m[1].slice(0, 3).toLowerCase();
+  const monthIdx = MONTH_MAP[monKey];
+  const day = Number(m[2]);
+  if (monthIdx === undefined || !Number.isInteger(day) || day < 1 || day > 31) return null;
+
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth();
+  let year = curYear;
+  if (curMonth >= 7 && monthIdx <= 5) {
+    year = curYear + 1;
+  } else if (curMonth <= 5 && monthIdx >= 7) {
+    year = curYear - 1;
+  }
+
+  const d = new Date(year, monthIdx, day, 23, 59, 0, 0);
+  if (d.getFullYear() !== year || d.getMonth() !== monthIdx || d.getDate() !== day) {
+    return null;
+  }
+  return d.toISOString();
+}
+
+function taskRichness(t) {
+  let score = (TASK_STATUS_RANK[t?.status] || 0) * 100;
+  if (t?.dueDate) score += 20;
+  if (t?.score !== null && t?.score !== undefined && t?.score !== '') score += 15;
+  if (t?.scoreText) score += 10;
+  if (t?.categoryName) score += 8;
+  if (t?.teacherComment) score += 6;
+  if (t?.url) score += 4;
+  if (t?.typeTag && t.typeTag !== 'Task') score += 2;
+  if (t?.source === 'manual') score += 200;
+  return score;
+}
+
+function mergeDuplicateTask(existing, incoming, localDone = null) {
+  const incomingWins = taskRichness(incoming) > taskRichness(existing);
+  const winner = incomingWins ? { ...incoming } : { ...existing };
+  const loser = incomingWins ? existing : incoming;
+  let updated = incomingWins;
+
+  const fillFields = ['dueDate', 'scoreText', 'categoryName', 'teacherComment', 'url', 'statusText'];
+  for (const field of fillFields) {
+    if (!winner[field] && loser[field]) {
+      winner[field] = loser[field];
+      updated = true;
+    }
+  }
+  if ((winner.score === null || winner.score === undefined || winner.score === '')
+    && loser.score !== null && loser.score !== undefined && loser.score !== '') {
+    winner.score = loser.score;
+    winner.maxScore = winner.maxScore ?? loser.maxScore;
+    updated = true;
+  }
+  if ((!winner.typeTag || winner.typeTag === 'Task') && loser.typeTag && loser.typeTag !== 'Task') {
+    winner.typeTag = loser.typeTag;
+    updated = true;
+  }
+  if (localDone && loser.id && winner.id && loser.id !== winner.id
+    && localDone[loser.id] && !(winner.id in localDone)) {
+    localDone[winner.id] = Boolean(localDone[loser.id]);
+    updated = true;
+  }
+
+  return { task: winner, updated };
+}
+
+function healCoursesAndExcludePatterns(db) {
+  let changed = false;
+  let coursesChanged = false;
+
+  const excludePatterns = db.settings?.gpaRules?.excludePatterns;
+  if (Array.isArray(excludePatterns)) {
+    const existingLower = new Set(excludePatterns.map((p) => String(p ?? '').trim().toLowerCase()).filter(Boolean));
+    for (const pat of DEFAULT_NON_ACADEMIC_EXCLUDES) {
+      if (!existingLower.has(pat.toLowerCase())) {
+        excludePatterns.push(pat);
+        existingLower.add(pat.toLowerCase());
+        changed = true;
+      }
+    }
+  }
+
+  const overrides = db.settings?.courseOverrides || {};
+  const courses = Array.isArray(db.dataset?.courses) ? db.dataset.courses : [];
+  for (const course of courses) {
+    if (!course || typeof course !== 'object') continue;
+    const label = `${course.name || ''} ${course.rawName || ''}`.trim();
+    const matchesName = NON_ACADEMIC_COURSE_RE.test(label);
+
+    const hasOverall = nullableNum(course.overallPercent) !== null;
+    const cs = course.completionStats;
+    const hasCompletion = Boolean(cs && typeof cs === 'object' && (
+      (nullableNum(cs.total) || 0) > 0
+      || (nullableNum(cs.submitted) || 0) > 0
+      || (nullableNum(cs.late) || 0) > 0
+      || (nullableNum(cs.pending) || 0) > 0
+    ));
+    const cats = Array.isArray(course.categories) ? course.categories : [];
+    const hasCatAvg = cats.some((cat) => nullableNum(cat?.average) !== null);
+    const isEmptyMetrics = !hasOverall && !hasCompletion && !hasCatAvg;
+
+    if (matchesName || isEmptyMetrics) {
+      if (course.nonAcademic !== true) {
+        course.nonAcademic = true;
+        changed = true;
+        coursesChanged = true;
+      }
+      const hasOverride = overrides?.[course.id]?.includeInGpa !== undefined;
+      if (!hasOverride && course.includeInGpa !== false) {
+        course.includeInGpa = false;
+        changed = true;
+        coursesChanged = true;
+      }
+    }
+  }
+
+  return { changed, coursesChanged };
+}
+
+function healTasksArray(rawTasks, localDone = null, now = new Date()) {
+  if (!Array.isArray(rawTasks)) return { tasks: [], changed: Boolean(rawTasks) };
+  const nowMs = now.getTime();
+  let changed = false;
+
+  const cleaned = [];
+  for (const raw of rawTasks) {
+    if (!raw || typeof raw !== 'object') {
+      changed = true;
+      continue;
+    }
+    const task = { ...raw };
+    const trimmedTitle = String(task.title || '').trim();
+    if (task.source !== 'manual' && JUNK_TASK_TITLE_RE.test(trimmedTitle)) {
+      changed = true;
+      continue;
+    }
+
+    const rawCat = String(task.categoryName || '').trim();
+    if (rawCat && MONTH_DAY_BADGE_RE.test(rawCat)) {
+      if (!task.dueDate) {
+        const inferred = inferMonthDayDueDate(rawCat, now);
+        if (inferred) task.dueDate = inferred;
+      }
+      task.categoryName = '';
+      changed = true;
+    }
+
+    const statusText = String(task.statusText || task.rawStatus || '');
+    if (task.status === 'submitted' && NOT_ASSESSED_RE.test(statusText) && task.dueDate) {
+      const dueMs = new Date(task.dueDate).getTime();
+      if (Number.isFinite(dueMs) && dueMs > nowMs) {
+        task.status = 'upcoming';
+        changed = true;
+      }
+    }
+
+    cleaned.push(task);
+  }
+
+  // 第一轮：按 task.id 去重
+  const byId = new Map();
+  const noId = [];
+  for (const task of cleaned) {
+    if (!task.id) {
+      noId.push(task);
+      continue;
+    }
+    if (byId.has(task.id)) {
+      const { task: merged } = mergeDuplicateTask(byId.get(task.id), task, localDone);
+      byId.set(task.id, merged);
+      changed = true;
+    } else {
+      byId.set(task.id, task);
+    }
+  }
+  const pass1 = [...byId.values(), ...noId];
+
+  // 第二轮：按课程 + 标题 + 日期语义去重（不合并两条不同的手动任务）
+  const bySem = new Map();
+  const pass2 = [];
+  for (const task of pass1) {
+    const normTitle = String(task.title || '').toLowerCase().trim();
+    if (!normTitle) {
+      pass2.push(task);
+      continue;
+    }
+    const semKey = `${task.courseId || ''}|${normTitle}|${String(task.dueDate || '').slice(0, 10)}`;
+    if (!bySem.has(semKey)) {
+      bySem.set(semKey, pass2.length);
+      pass2.push(task);
+      continue;
+    }
+    const prevIdx = bySem.get(semKey);
+    const prevTask = pass2[prevIdx];
+    if (prevTask.source === 'manual' && task.source === 'manual' && prevTask.id !== task.id) {
+      pass2.push(task);
+      continue;
+    }
+    const { task: merged } = mergeDuplicateTask(prevTask, task, localDone);
+    pass2[prevIdx] = merged;
+    changed = true;
+  }
+
+  return { tasks: pass2, changed };
+}
+
+function dedupeSnapshotsByDay(rawSnaps, effectiveWeightingMode = 'none') {
+  if (!Array.isArray(rawSnaps)) return { snapshots: [], changed: Boolean(rawSnaps) };
+  let changed = false;
+  const byDay = new Map();
+  const inputOrder = [];
+
+  for (const s of rawSnaps) {
+    if (!s || typeof s !== 'object') {
+      changed = true;
+      continue;
+    }
+    const dayKey = toLocalDayKey(s.at) || toLocalDayKey(s.dayKey);
+    if (!dayKey) {
+      changed = true;
+      continue;
+    }
+    const tsRaw = new Date(s.at).getTime();
+    const ts = Number.isFinite(tsRaw) ? tsRaw : 0;
+    const unweighted = s.unweightedGpa ?? null;
+    const weighted = effectiveWeightingMode === 'none' ? unweighted : (s.weightedGpa ?? null);
+
+    if (s.dayKey !== dayKey || (s.weightedGpa ?? null) !== weighted || 'minuteKey' in s) {
+      changed = true;
+    }
+
+    const normalized = { ...s, dayKey, weightedGpa: weighted, unweightedGpa: unweighted };
+    delete normalized.minuteKey;
+
+    if (byDay.has(dayKey)) {
+      changed = true;
+      const prev = byDay.get(dayKey);
+      if (ts >= prev.ts) {
+        byDay.set(dayKey, { ts, snap: normalized });
+      }
+    } else {
+      byDay.set(dayKey, { ts, snap: normalized });
+      inputOrder.push(dayKey);
+    }
+  }
+
+  const sortedKeys = Array.from(byDay.keys()).sort((a, b) => a.localeCompare(b));
+  if (sortedKeys.length !== inputOrder.length || sortedKeys.some((k, i) => k !== inputOrder[i])) {
+    changed = true;
+  }
+
+  let snapshots = sortedKeys.map((k) => byDay.get(k).snap);
+  if (snapshots.length > 180) {
+    snapshots = snapshots.slice(-180);
+    changed = true;
+  }
+
+  return { snapshots, changed };
+}
+
+function inferEventCategory(ev) {
+  return GRADE_EVENT_TYPES.has(ev?.type) ? 'grade' : 'ddl';
+}
+
+function healDbInPlace(db, now = new Date()) {
+  if (!db || typeof db !== 'object') return false;
+  let changed = false;
+
+  if (!db.dataset || typeof db.dataset !== 'object') {
+    db.dataset = { courses: [], tasks: [] };
+    changed = true;
+  }
+  if (!db.settings || typeof db.settings !== 'object') {
+    db.settings = {};
+    changed = true;
+  }
+
+  const courseRes = healCoursesAndExcludePatterns(db);
+  if (courseRes.changed) changed = true;
+
+  const taskRes = healTasksArray(db.dataset.tasks, db.settings.localDone || null, now);
+  if (taskRes.changed) {
+    db.dataset.tasks = taskRes.tasks;
+    changed = true;
+  }
+
+  const effectiveWeightingMode = db.settings?.gpaRules?.weightingMode || 'none';
+  const snapRes = dedupeSnapshotsByDay(db.snapshots, effectiveWeightingMode);
+  if (snapRes.changed) {
+    db.snapshots = snapRes.snapshots;
+    changed = true;
+  }
+
+  if (db.dataset.source === 'live'
+    && Array.isArray(db.dataset.courses) && db.dataset.courses.length > 0
+    && Array.isArray(db.snapshots) && db.snapshots.length > 0) {
+    const portfolio = evaluatePortfolio(db.dataset.courses, db.settings, {});
+    const nextUnweighted = portfolio.unweightedGpa;
+    const nextWeighted = effectiveWeightingMode === 'none' ? nextUnweighted : portfolio.weightedGpa;
+    if (nextUnweighted !== null || nextWeighted !== null || courseRes.coursesChanged) {
+      const last = db.snapshots[db.snapshots.length - 1];
+      if ((last.unweightedGpa ?? null) !== nextUnweighted
+        || (last.weightedGpa ?? null) !== nextWeighted
+        || courseRes.coursesChanged) {
+        const coursePercents = {};
+        for (const r of portfolio.results) {
+          if (r.currentPercent !== null && r.currentPercent !== undefined) {
+            coursePercents[r.course.id] = r.currentPercent;
+          }
+        }
+        db.snapshots[db.snapshots.length - 1] = {
+          ...last,
+          weightedGpa: nextWeighted,
+          unweightedGpa: nextUnweighted,
+          coursePercents: { ...(last.coursePercents || {}), ...coursePercents },
+        };
+        changed = true;
+      }
+    }
+  }
+
+  if (Array.isArray(db.events)) {
+    const newTaskCount = db.events.reduce((cnt, e) => cnt + (e?.type === 'new_task' ? 1 : 0), 0);
+    let events = db.events;
+    let eventsChanged = false;
+    if (newTaskCount > 15) {
+      events = events.filter((e) => !BULK_NOISE_EVENT_TYPES.has(e?.type));
+      eventsChanged = true;
+    }
+    const tagged = events.map((e) => {
+      if (!e || typeof e !== 'object') return e;
+      if (e.category === 'grade' || e.category === 'ddl') return e;
+      eventsChanged = true;
+      return { ...e, category: inferEventCategory(e) };
+    });
+    if (eventsChanged) {
+      db.events = tagged;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -242,7 +641,8 @@ export class LocalStore {
           dataset: { ...base.dataset, ...(parsed.dataset || {}) },
           lastSyncReport: parsed.lastSyncReport ?? null,
         };
-        if (migrated) {
+        const healed = healDbInPlace(nextDb);
+        if (migrated || healed) {
           this.db = nextDb;
           try { this.save(); } catch { /* ignore read-only dir during load */ }
         }
@@ -274,6 +674,9 @@ export class LocalStore {
     if (courses.length === 0) return null;
 
     const portfolio = evaluatePortfolio(courses, this.db.settings, {});
+    const effectiveWeightingMode = this.db.settings?.gpaRules?.weightingMode || 'none';
+    const unweightedGpa = portfolio.unweightedGpa;
+    const weightedGpa = effectiveWeightingMode === 'none' ? unweightedGpa : portfolio.weightedGpa;
     const coursePercents = {};
     for (const r of portfolio.results) {
       if (r.currentPercent !== null && r.currentPercent !== undefined) {
@@ -281,25 +684,45 @@ export class LocalStore {
       }
     }
 
-    const snaps = this.db.snapshots || [];
-    if (snaps.length > 0) {
+    const todayKey = toLocalDayKey(nowIso);
+    const snaps = dedupeSnapshotsByDay(this.db.snapshots, effectiveWeightingMode).snapshots;
+    const todayIdx = todayKey
+      ? snaps.findIndex((s) => (toLocalDayKey(s?.at) || toLocalDayKey(s?.dayKey)) === todayKey)
+      : -1;
+
+    if (todayIdx >= 0) {
+      const prev = snaps[todayIdx];
+      const nextSnap = {
+        ...prev,
+        dayKey: todayKey,
+        weightedGpa,
+        unweightedGpa,
+        coursePercents: { ...(prev.coursePercents || {}), ...coursePercents },
+      };
+      delete nextSnap.minuteKey;
+      snaps[todayIdx] = nextSnap;
+    } else if (snaps.length > 0) {
       const last = snaps[snaps.length - 1];
-      snaps[snaps.length - 1] = {
+      const lastDayKey = toLocalDayKey(last?.at) || toLocalDayKey(last?.dayKey);
+      const nextSnap = {
         ...last,
-        weightedGpa: portfolio.weightedGpa,
-        unweightedGpa: portfolio.unweightedGpa,
+        ...(lastDayKey ? { dayKey: lastDayKey } : {}),
+        weightedGpa,
+        unweightedGpa,
         coursePercents: { ...(last.coursePercents || {}), ...coursePercents },
       };
+      delete nextSnap.minuteKey;
+      snaps[snaps.length - 1] = nextSnap;
     } else if (portfolio.primaryGpa !== null || Object.keys(coursePercents).length > 0) {
       snaps.push({
         at: nowIso,
-        minuteKey: nowIso.slice(0, 16),
-        weightedGpa: portfolio.weightedGpa,
-        unweightedGpa: portfolio.unweightedGpa,
+        dayKey: todayKey,
+        weightedGpa,
+        unweightedGpa,
         coursePercents,
       });
     }
-    this.db.snapshots = snaps.slice(-180);
+    this.db.snapshots = dedupeSnapshotsByDay(snaps, effectiveWeightingMode).snapshots;
     return portfolio;
   }
 
@@ -401,6 +824,11 @@ export class LocalStore {
       next.attendance = payload.attendance;
     }
 
+    // 在 diff 与快照前先对合并后的课程和任务做温和自愈（避免为垃圾链接/日期徽章误生成事件）
+    const nowDate = new Date(nowIso);
+    next.tasks = healTasksArray(next.tasks, this.db.settings.localDone || null, nowDate).tasks;
+    healCoursesAndExcludePatterns({ settings: this.db.settings, dataset: next });
+
     // 从 sample / empty 切换到 live 时不制造虚假 diff 事件，并清掉旧样例事件与快照
     const newEvents = isSwitchingFromNonLive ? [] : diffSnapshots(prev, next, nowIso);
     if (isSwitchingFromNonLive) {
@@ -443,9 +871,12 @@ export class LocalStore {
       };
     }
 
-    // 写入历史 GPA / 课程分数快照（同一分钟内合并，避免刷屏）
+    // 写入历史 GPA / 课程分数快照（按本地自然日去重，每个本地日期最多保留 1 条最新快照）
     const portfolio = evaluatePortfolio(next.courses, this.db.settings, {});
-    const minuteKey = nowIso.slice(0, 16);
+    const effectiveWeightingMode = this.db.settings?.gpaRules?.weightingMode || 'none';
+    const dayKey = toLocalDayKey(nowIso);
+    const unweightedGpa = portfolio.unweightedGpa;
+    const weightedGpa = effectiveWeightingMode === 'none' ? unweightedGpa : portfolio.weightedGpa;
     const coursePercents = {};
     for (const r of portfolio.results) {
       if (r.currentPercent !== null && r.currentPercent !== undefined) {
@@ -454,18 +885,22 @@ export class LocalStore {
     }
     const snap = {
       at: nowIso,
-      minuteKey,
-      weightedGpa: portfolio.weightedGpa,
-      unweightedGpa: portfolio.unweightedGpa,
+      dayKey,
+      weightedGpa,
+      unweightedGpa,
       coursePercents,
     };
-    const snaps = this.db.snapshots || [];
-    if (snaps.length > 0 && snaps[snaps.length - 1].minuteKey === minuteKey) {
-      snaps[snaps.length - 1] = snap;
+    const snaps = Array.isArray(this.db.snapshots) ? [...this.db.snapshots] : [];
+    const existingIdx = dayKey
+      ? snaps.findIndex((s) => (toLocalDayKey(s?.at) || toLocalDayKey(s?.dayKey)) === dayKey)
+      : -1;
+    if (existingIdx >= 0) {
+      snaps[existingIdx] = snap;
     } else if (portfolio.primaryGpa !== null || Object.keys(coursePercents).length > 0) {
       snaps.push(snap);
     }
-    this.db.snapshots = snaps.slice(-180);
+    this.db.snapshots = dedupeSnapshotsByDay(snaps, effectiveWeightingMode).snapshots;
+    healDbInPlace(this.db, nowDate);
     this.save();
 
     return {
