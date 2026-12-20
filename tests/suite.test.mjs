@@ -18,7 +18,7 @@ import {
   shouldExcludeCourse,
 } from '../shared/grading.js';
 import { classifyTaskBucket, diffSnapshots, isNotAssessed } from '../shared/diff.js';
-import { buildWeekTimetable, resolveClassNow } from '../shared/schedule.js';
+import { buildWeekTimetable, parseRichTimetableSlot, resolveClassNow } from '../shared/schedule.js';
 import { exportTasksToIcs, parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 import { createAppServer } from '../server/index.mjs';
@@ -1128,6 +1128,144 @@ test('v0.5.1 LocalStore: healDbInPlace purges numeric mini-calendar timetable sl
     assert.equal(st.dataset.timetable.slots.length, 1);
     assert.equal(st.dataset.timetable.slots[0].courseName, 'AP Chemistry 10');
     assert.equal(st.dataset.timetable.slots[0].room, 'Lab 201');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.5.2 parseRichTimetableSlot: parses 12h AM/PM, strips email & stray digit, extracts room/teacher & aligns periods', () => {
+  const bell = BNDS_AP_NEWUI_PROFILE.bellSchedule;
+  const s1 = parseRichTimetableSlot({
+    weekday: 1,
+    period: '2',
+    start: '',
+    end: '',
+    courseName: '9:50 AM - 10:35 AM 1 PreAP English - DD00ENG01 Grade 10 Dr. Demo 420 - demo@example.edu',
+  }, bell);
+  assert.equal(s1.start, '09:50');
+  assert.equal(s1.end, '10:35');
+  assert.equal(s1.period, '3');
+  assert.equal(s1.courseName, 'PreAP English');
+  assert.equal(s1.room, '420');
+  assert.equal(s1.teacher, 'Dr. Demo');
+  assert.equal(s1.courseName.includes('@'), false);
+
+  const s2 = parseRichTimetableSlot({
+    weekday: 1,
+    period: '8',
+    start: '',
+    end: '',
+    courseName: '2:35 PM - 3:20 PM Self Study - SS01 Grade 12 Ms. Sample 6th Floor Reading Room - sample@example.edu',
+  }, bell);
+  assert.equal(s2.start, '14:35');
+  assert.equal(s2.end, '15:20');
+  assert.equal(s2.period, '7');
+  assert.equal(s2.courseName, 'Self Study');
+  assert.equal(s2.room, '6th Floor Reading Room');
+  assert.equal(s2.teacher, 'Ms. Sample');
+
+  const s3 = parseRichTimetableSlot({
+    weekday: 1,
+    period: '9',
+    start: '',
+    end: '',
+    courseName: '3:30 PM - 4:15 PM 1 Geography - CNCC00GEO01 Grade 10 Teacher Name | 示例老师 314 - t@example.edu',
+  }, bell);
+  assert.equal(s3.start, '15:30');
+  assert.equal(s3.end, '16:15');
+  assert.equal(s3.period, '8');
+  assert.equal(s3.courseName, 'Geography');
+  assert.equal(s3.room, '314');
+  assert.ok(s3.teacher.includes('Teacher Name'));
+  assert.equal(s3.teacher.includes('@'), false);
+
+  const s4 = parseRichTimetableSlot({
+    weekday: 1,
+    period: '1',
+    start: '',
+    end: '',
+    courseName: 'Morning Assembly',
+  }, bell);
+  assert.equal(s4.start, '');
+  assert.equal(s4.period, '');
+});
+
+test('v0.5.2 LocalStore: upgrades legacy guessed BNDS bellSchedule and heals raw AM/PM timetable blobs', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-ampm-heal-'));
+  const dbPath = path.join(tmpDir, 'db.json');
+  try {
+    const legacyBell = [
+      { period: '1', label: '第 1 节', start: '08:00', end: '08:45' },
+      { period: '2', label: '第 2 节', start: '08:55', end: '09:40' },
+      { period: '3', label: '第 3 节', start: '10:00', end: '10:45' },
+      { period: '4', label: '第 4 节', start: '10:55', end: '11:40' },
+      { period: '5', label: '第 5 节', start: '13:10', end: '13:55' },
+      { period: '6', label: '第 6 节', start: '14:05', end: '14:50' },
+      { period: '7', label: '第 7 节', start: '15:05', end: '15:50' },
+      { period: '8', label: '第 8 节', start: '16:00', end: '16:45' },
+    ];
+    const db = {
+      version: 2,
+      profileId: 'bnds-ap-newui',
+      dataset: {
+        source: 'live',
+        syncedAt: new Date().toISOString(),
+        courses: [],
+        tasks: [],
+        timetable: {
+          mode: 'weekly',
+          source: 'sync',
+          slots: [
+            {
+              weekday: 1,
+              period: '1',
+              start: '',
+              end: '',
+              courseName: 'Morning Assembly',
+              room: '',
+            },
+            {
+              weekday: 1,
+              period: '6',
+              start: '',
+              end: '',
+              courseName: '12:35 PM - 1:20 PM AP Computer Science A - AP00CSA01 Grade 11 Dr. Demo 614 - demo@example.edu',
+              room: '',
+            },
+          ],
+          datedEvents: [],
+        },
+      },
+      snapshots: [],
+      events: [],
+      localDone: {},
+      manualTasks: [],
+      settings: {
+        profileId: 'bnds-ap-newui',
+        theme: 'light',
+        useWeightedGpa: false,
+        gpaRulesCompleted: true,
+        bellSchedule: legacyBell,
+        gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43),
+        courseOverrides: {},
+      },
+    };
+    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2));
+
+    const store = new LocalStore(tmpDir);
+    const st = store.getState();
+    assert.equal(st.settings.bellSchedule[2].start, '09:50');
+    assert.equal(st.settings.bellSchedule[4].start, '12:35');
+    assert.equal(st.settings.bellSchedule[7].start, '15:30');
+    const csa = st.dataset.timetable.slots.find((s) => s.courseName.includes('Computer Science'));
+    assert.ok(csa);
+    assert.equal(csa.start, '12:35');
+    assert.equal(csa.end, '13:20');
+    assert.equal(csa.period, '5');
+    assert.equal(csa.room, '614');
+    assert.equal(csa.teacher, 'Dr. Demo');
+    const asm = st.dataset.timetable.slots.find((s) => s.courseName === 'Morning Assembly');
+    assert.equal(asm.period, '');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

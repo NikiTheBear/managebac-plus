@@ -260,12 +260,12 @@ const BNDS_AP_NEWUI_PROFILE = {
   bellSchedule: [
     { period: '1', label: '第 1 节', start: '08:00', end: '08:45' },
     { period: '2', label: '第 2 节', start: '08:55', end: '09:40' },
-    { period: '3', label: '第 3 节', start: '10:00', end: '10:45' },
-    { period: '4', label: '第 4 节', start: '10:55', end: '11:40' },
-    { period: '5', label: '第 5 节', start: '13:10', end: '13:55' },
-    { period: '6', label: '第 6 节', start: '14:05', end: '14:50' },
-    { period: '7', label: '第 7 节', start: '15:05', end: '15:50' },
-    { period: '8', label: '第 8 节', start: '16:00', end: '16:45' },
+    { period: '3', label: '第 3 节', start: '09:50', end: '10:35' },
+    { period: '4', label: '第 4 节', start: '10:45', end: '11:30' },
+    { period: '5', label: '第 5 节', start: '12:35', end: '13:20' },
+    { period: '6', label: '第 6 节', start: '13:30', end: '14:15' },
+    { period: '7', label: '第 7 节', start: '14:35', end: '15:20' },
+    { period: '8', label: '第 8 节', start: '15:30', end: '16:15' },
   ],
   trackPalette: {
     ap: '#0D9488',
@@ -1446,14 +1446,54 @@ function weekdayFromDateKey(dateKey) {
   return Number.isFinite(dt.getTime()) ? dt.getDay() : null;
 }
 
+function to24HourTime(hStr, mStr, apStr = '') {
+  let hh = Number(hStr);
+  const mm = Number(mStr);
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || mm < 0 || mm > 59) return '';
+  const ap = String(apStr || '').toLowerCase();
+  if (ap === 'pm') {
+    if (hh < 1 || hh > 12) return '';
+    if (hh < 12) hh += 12;
+  } else if (ap === 'am') {
+    if (hh < 1 || hh > 12) return '';
+    if (hh === 12) hh = 0;
+  } else if (hh < 0 || hh > 23) {
+    return '';
+  }
+  return `${pad2Num(hh)}:${pad2Num(mm)}`;
+}
+
+const TIMETABLE_TIME_RANGE_RE = /(\d{1,2}):(\d{2})(?:\s*(am|pm))?\s*(?:[-–—~]|\bto\b)\s*(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i;
+const TIMETABLE_TIME_RANGE_STRIP_RE = /(\d{1,2}:\d{2}(?:\s*(?:am|pm))?\s*(?:[-–—~]|\bto\b)\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?)(?:\s+\d(?=\s+\S))?/gi;
+const TIMETABLE_GRADE_MARKER_RE = /\(\s*Grade\s*\d+\s*\)|\bGrade\s*\d+\b/i;
+const TIMETABLE_NAMED_ROOM_RE = /\b((?:\d+(?:st|nd|rd|th)\s+Floor\s+)?(?:Reading\s+Room|Library|Gym(?:nasium)?|Lab(?:\s+[A-Za-z0-9-]+)?|Room\s+[A-Za-z0-9-]+|Studio(?:\s+[A-Za-z0-9-]+)?|Auditorium|Hall(?:\s+[A-Za-z0-9-]+)?|Field|Court|Theater|Theatre|Pool|Commons|Lounge|Cafeteria|Track))\s*$/i;
+const TIMETABLE_NUM_ROOM_RE = /(?:^|\s+|,\s*)([A-Za-z]?\d{2,4}[A-Za-z]?)\s*$/;
+const TIMETABLE_NON_CLASS_RE = /^(?:morning\s+)?(?:assembly|homeroom|advisory|tutor|registration|check[\s-]*in)$/i;
+
+function trimEdgePunct(s) {
+  return String(s || '').replace(/^[\s\-–—|,]+|[\s\-–—|,]+$/g, '').trim();
+}
+
+function cleanTimetableCourseTitle(raw) {
+  const base = trimEdgePunct(clean(raw));
+  if (!base) return '';
+  const stripped = base.replace(/\s*[-–—]\s*[A-Z0-9]{3,16}$/, '').trim();
+  const chosen = stripped || base;
+  return chosen.replace(/\bAP\s+AP\s+/gi, 'AP ').replace(/\s+/g, ' ').trim();
+}
+
 function extractTimePair(raw) {
-  const m = /(\d{1,2}:\d{2})\s*[-–~to]+\s*(\d{1,2}:\d{2})/i.exec(clean(raw));
+  const m = TIMETABLE_TIME_RANGE_RE.exec(clean(raw));
   if (!m) return { start: '', end: '' };
-  const padTime = (t) => {
-    const [h, mn] = t.split(':');
-    return `${pad2Num(Number(h))}:${pad2Num(Number(mn))}`;
-  };
-  return { start: padTime(m[1]), end: padTime(m[2]) };
+  const ap1 = m[3] || '';
+  const ap2 = m[6] || '';
+  const h1 = Number(m[1]);
+  const h2 = Number(m[4]);
+  const inferredAp1 = (!ap1 && ap2.toLowerCase() === 'pm' && h1 < 12 && h2 < 12 && h1 <= h2) ? 'pm' : ap1;
+  const start = to24HourTime(m[1], m[2], inferredAp1);
+  const end = to24HourTime(m[4], m[5], ap2);
+  if (!start || !end) return { start: '', end: '' };
+  return { start, end };
 }
 
 function parseIsoOrTime(val) {
@@ -1536,26 +1576,87 @@ function isMiniCalendarTable(table, headers, dataRows) {
   return nonEmptyCells > 0 && (bareNumberCells / nonEmptyCells) >= 0.5;
 }
 
+function parseRichCellText(raw, hasTime = false) {
+  const orig = clean(raw);
+  if (!orig) return { courseName: '', room: '', teacher: '' };
+  const hadRange = TIMETABLE_TIME_RANGE_RE.test(orig);
+  let working = orig
+    .replace(TIMETABLE_TIME_RANGE_STRIP_RE, ' ')
+    .replace(/\s*[-–—|,]*\s*[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\s*$/g, ' ')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!hadRange && hasTime) {
+    working = working.replace(/^\d\s+(?=[A-Za-z\u4e00-\u9fff])/, '').trim();
+  }
+
+  let courseName = '';
+  let room = '';
+  let teacher = '';
+  const gradeMatch = TIMETABLE_GRADE_MARKER_RE.exec(working);
+  if (gradeMatch) {
+    const beforeClean = cleanTimetableCourseTitle(working.slice(0, gradeMatch.index));
+    if (beforeClean) {
+      courseName = beforeClean;
+      const after = trimEdgePunct(working.slice(gradeMatch.index + gradeMatch[0].length));
+      if (after) {
+        const namedMatch = TIMETABLE_NAMED_ROOM_RE.exec(after);
+        if (namedMatch) {
+          room = clean(namedMatch[1]);
+          teacher = trimEdgePunct(after.slice(0, namedMatch.index));
+        } else {
+          const numMatch = TIMETABLE_NUM_ROOM_RE.exec(after);
+          if (numMatch) {
+            room = clean(numMatch[1]);
+            teacher = trimEdgePunct(after.slice(0, numMatch.index));
+          } else {
+            teacher = after;
+          }
+        }
+      }
+    } else {
+      courseName = cleanTimetableCourseTitle(working);
+    }
+  } else {
+    const strippedLabels = working
+      .replace(/(?:teacher|instructor|faculty|老师|教师)\s*[:：]\s*[^|,;\n]+/ig, ' ')
+      .replace(/(?:room|rm\.?|教室)(?:\s*[:#：]\s*[A-Za-z0-9-]+|\s+[A-Za-z]*\d+[A-Za-z0-9-]*)/ig, ' ');
+    courseName = cleanTimetableCourseTitle(strippedLabels);
+  }
+  return { courseName, room, teacher };
+}
+
 function extractCellDetails(el, fallbackPeriod, fallbackStart, fallbackEnd) {
   const rawTxt = clean(el?.textContent || '');
-  const timePair = (fallbackStart && fallbackEnd)
-    ? { start: fallbackStart, end: fallbackEnd }
-    : extractTimePair(rawTxt);
-  const start = fallbackStart || timePair.start;
-  const end = fallbackEnd || timePair.end;
+  const cellTime = extractTimePair(rawTxt);
+  const start = cellTime.start || fallbackStart || '';
+  const end = cellTime.end || fallbackEnd || '';
+  const rawNoEmail = clean(
+    rawTxt
+      .replace(/\s*[-–—|,]*\s*[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\s*$/g, ' ')
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, ' '),
+  );
 
+  const parsedRaw = parseRichCellText(rawTxt, Boolean(start));
   const titleEl = el?.querySelector?.('a, strong, .title, .course-name, .subject, .fc-event-title, [class*="title"], [class*="course"], [class*="subject"]');
-  let courseName = clean(titleEl?.textContent || '');
-  if (!courseName) {
-    courseName = clean(
-      rawTxt
-        .replace(/(\d{1,2}:\d{2})\s*[-–~to]+\s*(\d{1,2}:\d{2})/ig, ' ')
-        .replace(/(?:room|rm\.?|教室)\s*[:#：]?\s*[A-Za-z0-9-]+/ig, ' ')
-        .replace(/(?:teacher|instructor|faculty|老师|教师)\s*[:：]\s*[^|,;\n]+/ig, ' '),
-    ).slice(0, 60);
-  }
-  const room = clean(el?.querySelector?.('.room, .location, [class*="room"], [class*="location"]')?.textContent || extractInlineRoom(rawTxt));
-  const teacher = clean(el?.querySelector?.('.teacher, .instructor, [class*="teacher"], [class*="instructor"]')?.textContent || extractInlineTeacher(rawTxt));
+  const titleRaw = clean(titleEl?.textContent || '');
+  const parsedTitle = titleRaw ? parseRichCellText(titleRaw, Boolean(start)) : null;
+
+  const courseName = (parsedTitle?.courseName || parsedRaw.courseName || '').slice(0, 80);
+  const room = clean(
+    el?.querySelector?.('.room, .location, [class*="room"], [class*="location"]')?.textContent
+    || parsedRaw.room
+    || extractInlineRoom(rawNoEmail)
+    || parsedTitle?.room
+    || '',
+  );
+  const teacher = clean(
+    el?.querySelector?.('.teacher, .instructor, [class*="teacher"], [class*="instructor"]')?.textContent
+    || parsedRaw.teacher
+    || extractInlineTeacher(rawNoEmail)
+    || parsedTitle?.teacher
+    || '',
+  );
   const pMatch = /\bperiod\s*(\d{1,2})\b/i.exec(rawTxt);
   const period = fallbackPeriod || (pMatch ? pMatch[1] : '');
   return { courseName, room, teacher, start, end, period };
@@ -1795,9 +1896,12 @@ function parseTimetable(doc) {
 
         const details = extractCellDetails(cell, period, rowTime.start, rowTime.end);
         if (!isValidTimetableCourseName(details.courseName)) continue;
-        const cellPeriod = (/^\d+$/.test(String(details.period || '').trim()) && Number(details.period) > 15 && !details.start)
+        let cellPeriod = (/^\d+$/.test(String(details.period || '').trim()) && Number(details.period) > 15 && !details.start)
           ? ''
           : details.period;
+        if (!details.start && !details.end && TIMETABLE_NON_CLASS_RE.test(details.courseName)) {
+          cellPeriod = '';
+        }
 
         if (date) {
           tableDated.push({

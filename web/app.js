@@ -423,6 +423,22 @@ function isValidTimetableItem(item) {
   return true;
 }
 
+function formatSlotRoom(room) {
+  const clean = String(room ?? '').trim();
+  if (!clean) return '未标教室';
+  if (/^[A-Za-z]?\d{2,4}[A-Za-z]?$/.test(clean)) return `教室 ${clean}`;
+  return clean;
+}
+
+function formatSlotTeacher(teacher) {
+  return String(teacher ?? '')
+    .replace(/\S+@\S+/g, '')
+    .replace(/\(\s*\)|\[\s*\]|<\s*>/g, '')
+    .replace(/^[\s,;|·–—/-]+|[\s,;|·–—/-]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function stripFinalSims(simulations = {}) {
   const out = {};
   for (const [k, v] of Object.entries(simulations || {})) {
@@ -2341,33 +2357,112 @@ function renderScheduleTab(el) {
     return getSubjectTheme(s.courseName || c?.name || '', c?.track || '');
   };
 
-  // Build period rows for week grid
-  const periodKeys = [];
-  const periodMeta = new Map();
+  // Build time-first rows for week grid
+  const timeToSortMin = (hhmm) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+    if (!m) return Number.POSITIVE_INFINITY;
+    return Number(m[1]) * 60 + Number(m[2]);
+  };
+  const bellRows = [];
+  const rowsByKey = new Map();
   for (const b of bell) {
-    const k = String(b.period);
-    if (!periodMeta.has(k)) {
-      periodKeys.push(k);
-      periodMeta.set(k, { label: b.label || `第 ${b.period} 节`, start: b.start || '', end: b.end || '' });
-    }
+    const period = String(b.period ?? '').trim();
+    const key = `bell_${period}`;
+    if (rowsByKey.has(key)) continue;
+    const row = {
+      key,
+      kind: 'bell',
+      period,
+      label: b.label || `第 ${b.period} 节`,
+      start: String(b.start || '').trim(),
+      end: String(b.end || '').trim(),
+    };
+    bellRows.push(row);
+    rowsByKey.set(key, row);
   }
-  const extraUnmatched = new Map();
+  const extraRows = [];
+  const generalRow = { key: 'general', kind: 'general', period: '', label: '晨会 / 常规', start: '', end: '' };
+  let hasGeneralItems = false;
+  const cellItems = new Map();
+  const pushCellItem = (rowKey, dayKey, item) => {
+    const ck = `${rowKey}::${dayKey}`;
+    if (!cellItems.has(ck)) cellItems.set(ck, []);
+    cellItems.get(ck).push(item);
+  };
+
   for (const day of week.days || []) {
     for (const item of day.items || []) {
+      const start = String(item.start || '').trim();
+      const end = String(item.end || '').trim();
       const pk = item.period !== '' && item.period !== null && item.period !== undefined ? String(item.period).trim() : '';
-      if (pk && periodMeta.has(pk)) continue;
-      if (pk) {
-        if (/^\d+$/.test(pk) && Number(pk) > 15 && !item.start) continue;
-        if (!periodMeta.has(pk)) {
-          periodKeys.push(pk);
-          periodMeta.set(pk, { label: `第 ${pk} 节`, start: item.start || '', end: item.end || '' });
+
+      let targetRow = null;
+      if (start) {
+        // 1. Exact start-time match on bell row
+        targetRow = bellRows.find((r) => r.start && r.start === start) || null;
+        // 2. Dedicated timed row when start doesn't match any bell row
+        if (!targetRow) {
+          const tk = `time_${start}_${end}`;
+          if (!rowsByKey.has(tk)) {
+            const timedRow = {
+              key: tk,
+              kind: 'timed',
+              period: '',
+              label: end ? `${start}–${end}` : start,
+              start,
+              end,
+            };
+            rowsByKey.set(tk, timedRow);
+            extraRows.push(timedRow);
+          }
+          targetRow = rowsByKey.get(tk);
+        }
+      } else if (pk && !(/^\d+$/.test(pk) && Number(pk) > 15)) {
+        // 3. No start time, valid period fallback
+        targetRow = bellRows.find((r) => r.period === pk) || null;
+        if (!targetRow) {
+          const pRowKey = `period_${pk}`;
+          if (!rowsByKey.has(pRowKey)) {
+            const periodRow = { key: pRowKey, kind: 'period', period: pk, label: `第 ${pk} 节`, start: '', end: '' };
+            rowsByKey.set(pRowKey, periodRow);
+            extraRows.push(periodRow);
+          }
+          targetRow = rowsByKey.get(pRowKey);
         }
       } else {
-        if (!extraUnmatched.has(day.dayKey)) extraUnmatched.set(day.dayKey, []);
-        extraUnmatched.get(day.dayKey).push(item);
+        // 4. No start and no valid period -> dedicated top general row
+        hasGeneralItems = true;
+        targetRow = generalRow;
       }
+
+      pushCellItem(targetRow.key, day.dayKey, item);
     }
   }
+
+  const timedRows = [...bellRows, ...extraRows]
+    .map((row, idx) => ({ row, idx, sortMin: timeToSortMin(row.start) }))
+    .sort((a, b) => (a.sortMin - b.sortMin) || (a.idx - b.idx))
+    .map((entry) => entry.row);
+  const gridRows = hasGeneralItems ? [generalRow, ...timedRows] : timedRows;
+
+  const renderWeekPillHtml = (item) => {
+    const theme = themeForClass(item);
+    const start = String(item.start || '').trim();
+    const end = String(item.end || '').trim();
+    const timeText = start ? `${start}${end ? `–${end}` : ''}` : '';
+    const roomText = formatSlotRoom(item.room);
+    const teacherText = formatSlotTeacher(item.teacher);
+    const metaParts = [];
+    if (timeText) metaParts.push(esc(timeText));
+    metaParts.push(roomText === '未标教室' ? `<span class="muted">${esc(roomText)}</span>` : esc(roomText));
+    if (teacherText) metaParts.push(esc(teacherText));
+    return `
+      <div class="tt-pill" style="${subjectStyleVars(theme)}">
+        <div class="tt-pill-name">${theme.icon} ${esc(item.courseName || '课程')}</div>
+        <div class="tt-pill-meta">${metaParts.join(' · ')}</div>
+      </div>
+    `;
+  };
 
   const renderSlotListHtml = (list, isTodayCard) => {
     if (!list || list.length === 0) {
@@ -2377,13 +2472,17 @@ function renderScheduleTab(el) {
       <div class="sched-slot-list">
         ${list.map((s) => {
           const theme = themeForClass(s);
-          const isOngoing = isTodayCard && cls.current && cls.current.start === s.start && cls.current.courseName === s.courseName;
+          const start = String(s.start || '').trim();
+          const end = String(s.end || '').trim();
+          const isOngoing = Boolean(isTodayCard && start && cls.current && cls.current.start === start && cls.current.courseName === s.courseName);
           const isPast = isTodayCard && !isOngoing && s.endMin !== null && s.endMin <= nowMin;
+          const roomText = formatSlotRoom(s.room);
+          const teacherText = formatSlotTeacher(s.teacher);
           return `
             <div class="sched-slot-row ${isOngoing ? 'ongoing' : ''} ${isPast ? 'past' : ''}" style="${subjectStyleVars(theme)}">
               <div class="sched-time">
-                <div>${esc(s.start || '—')}</div>
-                <div class="sched-time-sub">${esc(s.end || '')}</div>
+                <div${start ? '' : ' class="muted" style="font-weight:600;"'}>${esc(start || '常规')}</div>
+                ${end ? `<div class="sched-time-sub">${esc(end)}</div>` : ''}
               </div>
               <div class="sched-main">
                 <div class="sched-name">
@@ -2392,7 +2491,7 @@ function renderScheduleTab(el) {
                   ${isOngoing ? `<span class="pill pill-positive"><span class="live-dot" style="width:6px;height:6px;"></span> 上课中 · 剩 ${cls.current.minutesLeft} 分</span>` : ''}
                   ${isPast ? '<span class="pill">已结束</span>' : ''}
                 </div>
-                <div class="sched-room">${esc(s.room || '未标教室')}${s.teacher ? ` · ${esc(s.teacher)}` : ''}</div>
+                <div class="sched-room">${esc(roomText)}${teacherText ? ` · ${esc(teacherText)}` : ''}</div>
                 ${isOngoing ? `<div class="sched-progress"><i style="width:${cls.current.progress || 0}%;"></i></div>` : ''}
               </div>
             </div>
@@ -2479,48 +2578,19 @@ function renderScheduleTab(el) {
                 </tr>
               </thead>
               <tbody>
-                ${periodKeys.map((pk) => {
-                  const meta = periodMeta.get(pk);
-                  return `
-                    <tr>
-                      <td class="tt-period-cell">
-                        <strong>${esc(meta.label)}</strong>
-                        ${meta.start ? `<div class="muted tabnum" style="font-size:10.5px;">${esc(meta.start)}–${esc(meta.end)}</div>` : ''}
-                      </td>
-                      ${(week.days || []).map((d) => {
-                        const matched = (d.items || []).filter((item) => String(item.period ?? '').trim() === pk);
-                        if (matched.length === 0) return '<td></td>';
-                        return `<td>${matched.map((item) => {
-                          const theme = themeForClass(item);
-                          return `
-                            <div class="tt-pill" style="${subjectStyleVars(theme)}">
-                              <div class="tt-pill-name">${theme.icon} ${esc(item.courseName || '课程')}</div>
-                              <div class="tt-pill-meta">${esc(item.start || '')}${item.end ? `–${esc(item.end)}` : ''}${item.room ? ` · ${esc(item.room)}` : ''}</div>
-                            </div>
-                          `;
-                        }).join('')}</td>`;
-                      }).join('')}
-                    </tr>
-                  `;
-                }).join('')}
-                ${extraUnmatched.size > 0 ? `
+                ${gridRows.map((row) => `
                   <tr>
-                    <td class="tt-period-cell"><strong>其他时段</strong></td>
+                    <td class="tt-period-cell">
+                      <strong${row.kind === 'timed' ? ' class="tabnum"' : ''}>${esc(row.label)}</strong>
+                      ${row.kind === 'bell' && row.start ? `<div class="muted tabnum" style="font-size:10.5px;">${esc(row.start)}${row.end ? `–${esc(row.end)}` : ''}</div>` : ''}
+                    </td>
                     ${(week.days || []).map((d) => {
-                      const list = extraUnmatched.get(d.dayKey) || [];
-                      if (list.length === 0) return '<td></td>';
-                      return `<td>${list.map((item) => {
-                        const theme = themeForClass(item);
-                        return `
-                          <div class="tt-pill" style="${subjectStyleVars(theme)}">
-                            <div class="tt-pill-name">${theme.icon} ${esc(item.courseName || '课程')}</div>
-                            <div class="tt-pill-meta">${esc(item.start || '')}${item.end ? `–${esc(item.end)}` : ''}${item.room ? ` · ${esc(item.room)}` : ''}</div>
-                          </div>
-                        `;
-                      }).join('')}</td>`;
+                      const matched = cellItems.get(`${row.key}::${d.dayKey}`) || [];
+                      if (matched.length === 0) return '<td></td>';
+                      return `<td>${matched.map(renderWeekPillHtml).join('')}</td>`;
                     }).join('')}
                   </tr>
-                ` : ''}
+                `).join('')}
               </tbody>
             </table>
           </div>

@@ -8,6 +8,7 @@ import { diffSnapshots } from '../shared/diff.js';
 import { evaluatePortfolio, isRulesConfigured, toNum } from '../shared/grading.js';
 import { parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
+import { parseRichTimetableSlot } from '../shared/schedule.js';
 
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
 
@@ -196,12 +197,38 @@ function isGarbageTimetableItem(item) {
   return false;
 }
 
-function normalizeTimetable(tt) {
+function isLegacyGuessedBndsBell(bell) {
+  if (!Array.isArray(bell) || bell.length === 0) return false;
+  const p3 = bell.find((b) => b && String(b.period) === '3');
+  const p5 = bell.find((b) => b && String(b.period) === '5');
+  return p3?.start === '10:00' && p5?.start === '13:10';
+}
+
+function normalizeTimetable(tt, bellSchedule = []) {
   const raw = tt && typeof tt === 'object' && !Array.isArray(tt) ? tt : {};
   const rawSlots = Array.isArray(raw.slots) ? raw.slots : [];
   const rawDated = Array.isArray(raw.datedEvents) ? raw.datedEvents : [];
-  const slots = rawSlots.filter((s) => !isGarbageTimetableItem(s));
-  const datedEvents = rawDated.filter((e) => !isGarbageTimetableItem(e));
+
+  const healAndDedupe = (items, keyFn) => {
+    const seen = new Map();
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const healed = parseRichTimetableSlot(item, bellSchedule);
+      if (isGarbageTimetableItem(healed)) continue;
+      const key = keyFn(healed);
+      if (!seen.has(key)) seen.set(key, healed);
+    }
+    return Array.from(seen.values());
+  };
+
+  const slots = healAndDedupe(
+    rawSlots,
+    (s) => `${s.weekday ?? ''}|${s.start || ''}|${String(s.courseName || '').toLowerCase()}`,
+  );
+  const datedEvents = healAndDedupe(
+    rawDated,
+    (e) => `${e.date || ''}|${e.start || ''}|${String(e.courseName || '').toLowerCase()}`,
+  );
   const mode = datedEvents.length === 0
     ? 'weekly'
     : (raw.mode === 'dated' || raw.mode === 'weekly' ? raw.mode : 'dated');
@@ -540,18 +567,16 @@ function healDbInPlace(db, now = new Date()) {
     changed = true;
   }
 
+  const effectiveProfileId = db.settings?.profileId || DEFAULT_PROFILE_ID;
+  if ((effectiveProfileId === 'bnds-ap-newui' || effectiveProfileId === DEFAULT_PROFILE_ID)
+    && isLegacyGuessedBndsBell(db.settings?.bellSchedule)) {
+    db.settings.bellSchedule = deepClone(getProfileById('bnds-ap-newui').bellSchedule);
+    changed = true;
+  }
+
   const rawTt = db.dataset.timetable;
-  const normTt = normalizeTimetable(rawTt);
-  if (!rawTt
-    || typeof rawTt !== 'object'
-    || Array.isArray(rawTt)
-    || !Array.isArray(rawTt.slots)
-    || !Array.isArray(rawTt.datedEvents)
-    || rawTt.slots.length !== normTt.slots.length
-    || rawTt.datedEvents.length !== normTt.datedEvents.length
-    || rawTt.mode !== normTt.mode
-    || rawTt.source !== normTt.source
-    || (rawTt.updatedAt ?? null) !== normTt.updatedAt) {
+  const normTt = normalizeTimetable(rawTt, db.settings?.bellSchedule);
+  if (JSON.stringify(rawTt ?? null) !== JSON.stringify(normTt)) {
     db.dataset.timetable = normTt;
     changed = true;
   }
@@ -1050,7 +1075,7 @@ export class LocalStore {
               ...parsedTt,
               source: parsedTt.source || 'ics',
               updatedAt: parsedTt.updatedAt || nowIso,
-            });
+            }, this.db.settings?.bellSchedule);
             if (candidateTt.datedEvents.length > 0 || candidateTt.slots.length > 0) {
               next.timetable = candidateTt;
             }
@@ -1063,7 +1088,7 @@ export class LocalStore {
           ...payload.timetable,
           source: payload.timetable.source || 'sync',
           updatedAt: payload.timetable.updatedAt || nowIso,
-        });
+        }, this.db.settings?.bellSchedule);
         if (candidateTt.datedEvents.length > 0 || candidateTt.slots.length > 0) {
           next.timetable = candidateTt;
         }
@@ -1314,7 +1339,7 @@ export class LocalStore {
       ...parsed,
       source: parsed.source || 'ics',
       updatedAt: new Date().toISOString(),
-    });
+    }, this.db.settings?.bellSchedule);
     this.save();
     return {
       ok: true,
@@ -1340,7 +1365,7 @@ export class LocalStore {
       updatedAt: new Date().toISOString(),
       slots,
       datedEvents,
-    });
+    }, this.db.settings?.bellSchedule);
     this.save();
     return { ok: true, timetable: this.db.dataset.timetable };
   }

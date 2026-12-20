@@ -257,12 +257,12 @@ export const BNDS_AP_NEWUI_PROFILE = {
   bellSchedule: [
     { period: '1', label: '第 1 节', start: '08:00', end: '08:45' },
     { period: '2', label: '第 2 节', start: '08:55', end: '09:40' },
-    { period: '3', label: '第 3 节', start: '10:00', end: '10:45' },
-    { period: '4', label: '第 4 节', start: '10:55', end: '11:40' },
-    { period: '5', label: '第 5 节', start: '13:10', end: '13:55' },
-    { period: '6', label: '第 6 节', start: '14:05', end: '14:50' },
-    { period: '7', label: '第 7 节', start: '15:05', end: '15:50' },
-    { period: '8', label: '第 8 节', start: '16:00', end: '16:45' },
+    { period: '3', label: '第 3 节', start: '09:50', end: '10:35' },
+    { period: '4', label: '第 4 节', start: '10:45', end: '11:30' },
+    { period: '5', label: '第 5 节', start: '12:35', end: '13:20' },
+    { period: '6', label: '第 6 节', start: '13:30', end: '14:15' },
+    { period: '7', label: '第 7 节', start: '14:35', end: '15:20' },
+    { period: '8', label: '第 8 节', start: '15:30', end: '16:15' },
   ],
   trackPalette: {
     ap: '#0D9488',
