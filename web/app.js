@@ -17,6 +17,14 @@ import { resolveClassNow, summarizeAttendance } from '/shared/schedule.js';
 let appState = null;
 let sseSource = null;
 
+const TAB_META = {
+  gpa: ['GPA 与反推', '精准总评核对、多分类期末反推与假设新增作业模拟'],
+  tasks: ['作业与 DDL', '14 天压力热力条、跨科筛选，支持看板 / 列表 / 月历与 .ics 导出'],
+  history: ['变动与趋势', '持久化本地历史快照，追踪总 GPA、单科走势与全部变动日志'],
+  'gpa-rules': ['GPA 规则配置', '零代码配置任意学校评分规则，实时沙盒试算并支持 JSON 导入导出分享'],
+  schedule: ['课表与诊断', '今日课程时间轴、真实同步健康面板、脱敏 DOM 诊断与 Profiles'],
+};
+
 const ui = {
   tab: normalizeTab((location.hash || '#gpa').replace('#', '')),
   selectedCourseId: null,
@@ -37,14 +45,6 @@ const ui = {
   activeTplKey: null,
   sseConnected: false,
   ssePendingUpdate: false,
-};
-
-const TAB_META = {
-  gpa: ['GPA 与反推', '精准总评核对、多分类期末反推与假设新增作业模拟'],
-  tasks: ['作业与 DDL', '14 天压力热力条、跨科筛选，支持看板 / 列表 / 月历与 .ics 导出'],
-  history: ['变动与趋势', '持久化本地历史快照，追踪总 GPA、单科走势与全部变动日志'],
-  'gpa-rules': ['GPA 规则配置', '零代码配置任意学校评分规则，实时沙盒试算并支持 JSON 导入导出分享'],
-  schedule: ['课表与诊断', '今日课程时间轴、真实同步健康面板、脱敏 DOM 诊断与 Profiles'],
 };
 
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
@@ -317,7 +317,7 @@ function renderBanners() {
 
 function renderShell() {
   const { settings, dataset, events } = appState;
-  document.documentElement.dataset.theme = settings.theme || 'system';
+  document.documentElement.dataset.theme = settings.theme || 'light';
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
 
   const [title, sub] = TAB_META[ui.tab] || TAB_META.gpa;
@@ -2089,13 +2089,20 @@ function renderScheduleTab(el) {
 
 function render() {
   if (!appState) return;
-  renderShell();
   const el = document.getElementById('view');
-  if (ui.tab === 'gpa') renderGpaTab(el);
-  else if (ui.tab === 'tasks') renderTasksTab(el);
-  else if (ui.tab === 'history') renderHistoryTab(el);
-  else if (ui.tab === 'gpa-rules') renderGpaRulesTab(el);
-  else if (ui.tab === 'schedule') renderScheduleTab(el);
+  try {
+    renderShell();
+    if (ui.tab === 'gpa') renderGpaTab(el);
+    else if (ui.tab === 'tasks') renderTasksTab(el);
+    else if (ui.tab === 'history') renderHistoryTab(el);
+    else if (ui.tab === 'gpa-rules') renderGpaRulesTab(el);
+    else if (ui.tab === 'schedule') renderScheduleTab(el);
+  } catch (err) {
+    console.error('[ManageBac+] render error:', err);
+    if (el) {
+      el.innerHTML = `<div class="card"><strong>页面渲染出错</strong><div class="muted" style="margin-top:6px;">${esc(err?.message || String(err))}</div></div>`;
+    }
+  }
 }
 
 document.querySelectorAll('#nav .nav-btn').forEach((b) => {
@@ -2105,7 +2112,7 @@ document.getElementById('btn-refresh')?.addEventListener('click', () => {
   loadState({ silent: true }).then(() => toast('已刷新本地数据库'));
 });
 document.getElementById('btn-theme')?.addEventListener('click', () => {
-  const cur = appState?.settings?.theme || 'system';
+  const cur = appState?.settings?.theme || 'light';
   const next = cur === 'dark' ? 'light' : 'dark';
   patchSettings({ theme: next });
 });

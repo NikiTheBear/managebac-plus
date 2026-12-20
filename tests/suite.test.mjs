@@ -327,10 +327,16 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
 
     const st = await (await fetch(`${base}/api/state`)).json();
     assert.equal(st.dataset.source, 'live');
+    assert.equal(st.settings.theme, 'light');
     assert.equal(st.snapshots.length, 1);
     assert.equal(st.profiles.length, PROFILES.length);
     assert.ok(st.gpaRuleTemplates.blank_custom);
     assert.equal(st.lastSyncReport.mode, 'fetch');
+
+    const appJsSrc = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+    const tabMetaPos = appJsSrc.indexOf('const TAB_META =');
+    const uiPos = appJsSrc.indexOf('const ui =');
+    assert.ok(tabMetaPos > 0 && uiPos > 0 && tabMetaPos < uiPos, 'TAB_META must be declared before ui to avoid TDZ ReferenceError');
 
     await Promise.race([ssePromise, new Promise((r) => setTimeout(r, 500))]);
     assert.ok(sseText.includes('event: state_updated'), 'SSE should emit state_updated');

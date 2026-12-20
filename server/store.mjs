@@ -174,7 +174,7 @@ function createDefaultDb() {
     settings: {
       profileId: profile.id,
       schoolOrigin: profile.defaultOrigin,
-      theme: 'system',
+      theme: 'light',
       useWeightedGpa: true,
       targetGpa: 4.3,
       gpaRules: getDefaultGpaRules(profile),
