@@ -181,16 +181,37 @@ function matchCategoryWeight(categoryName, course) {
   return prefixMatch;
 }
 
+function isGarbageTimetableItem(item) {
+  if (!item || typeof item !== 'object') return true;
+  const trimmed = String(item.courseName ?? '').trim();
+  if (!trimmed || trimmed.length < 2) return true;
+  if (/^\d+$/.test(trimmed)) return true;
+  if (/^\d{1,2}[:/-]\d{1,2}$/.test(trimmed)) return true;
+  if (item.period !== '' && item.period !== null && item.period !== undefined
+    && /^\d+$/.test(String(item.period).trim())
+    && Number(item.period) > 15
+    && !String(item.start ?? '').trim()) {
+    return true;
+  }
+  return false;
+}
+
 function normalizeTimetable(tt) {
   const raw = tt && typeof tt === 'object' && !Array.isArray(tt) ? tt : {};
-  const slots = Array.isArray(raw.slots) ? raw.slots.filter((s) => s && typeof s === 'object') : [];
-  const datedEvents = Array.isArray(raw.datedEvents) ? raw.datedEvents.filter((e) => e && typeof e === 'object') : [];
-  const mode = raw.mode === 'dated' || raw.mode === 'weekly'
-    ? raw.mode
-    : (datedEvents.length > 0 ? 'dated' : 'weekly');
-  const source = typeof raw.source === 'string' && raw.source
-    ? raw.source
-    : (slots.length > 0 || datedEvents.length > 0 ? 'sync' : '');
+  const rawSlots = Array.isArray(raw.slots) ? raw.slots : [];
+  const rawDated = Array.isArray(raw.datedEvents) ? raw.datedEvents : [];
+  const slots = rawSlots.filter((s) => !isGarbageTimetableItem(s));
+  const datedEvents = rawDated.filter((e) => !isGarbageTimetableItem(e));
+  const mode = datedEvents.length === 0
+    ? 'weekly'
+    : (raw.mode === 'dated' || raw.mode === 'weekly' ? raw.mode : 'dated');
+  const hadRawItems = rawSlots.length > 0 || rawDated.length > 0;
+  const hasItems = slots.length > 0 || datedEvents.length > 0;
+  const source = !hasItems && hadRawItems
+    ? ''
+    : (typeof raw.source === 'string' && raw.source
+      ? raw.source
+      : (hasItems ? 'sync' : ''));
   const normalized = {
     ...raw,
     mode,
@@ -1025,21 +1046,27 @@ export class LocalStore {
         try {
           const parsedTt = parseIcsToTimetable(payload.timetableIcs, next.courses);
           if ((parsedTt?.datedEvents?.length > 0) || (parsedTt?.slots?.length > 0)) {
-            next.timetable = normalizeTimetable({
+            const candidateTt = normalizeTimetable({
               ...parsedTt,
               source: parsedTt.source || 'ics',
               updatedAt: parsedTt.updatedAt || nowIso,
             });
+            if (candidateTt.datedEvents.length > 0 || candidateTt.slots.length > 0) {
+              next.timetable = candidateTt;
+            }
           }
         } catch {
           // 忽略异常 ICS，避免影响成绩与作业同步
         }
       } else if (payload.timetable && ((payload.timetable.datedEvents?.length > 0) || (payload.timetable.slots?.length > 0))) {
-        next.timetable = normalizeTimetable({
+        const candidateTt = normalizeTimetable({
           ...payload.timetable,
           source: payload.timetable.source || 'sync',
           updatedAt: payload.timetable.updatedAt || nowIso,
         });
+        if (candidateTt.datedEvents.length > 0 || candidateTt.slots.length > 0) {
+          next.timetable = candidateTt;
+        }
       }
     }
     if (payload.attendance && (payload.attendance.overallRate !== null || payload.attendance.present > 0 || payload.attendance.byCourse?.length > 0)) {

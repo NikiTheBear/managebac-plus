@@ -1008,3 +1008,127 @@ test('v0.5.0 LocalStore: heals stale (>7d) past unassessed tasks to submitted & 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('v0.5.1 anti-calendar: parseTimetable rejects mini-calendar table and returns empty slots/datedEvents', () => {
+  const bundled = fs.readFileSync(path.resolve('extension/content.js'), 'utf8');
+  const marker = '/* ==================== 极简克制的页内胶囊按钮 ==================== */';
+  const idx = bundled.indexOf(marker);
+  assert.ok(idx > 0);
+  const scriptSrc = `${bundled.slice(0, idx)}\nthis.__parseTt = parseTimetable;\n})();`;
+
+  const makeEl = ({ tag = 'DIV', text = '', cls = '', children = [] }) => {
+    const el = {
+      tagName: tag,
+      className: cls,
+      textContent: text || children.map((c) => c.textContent).join(' '),
+      children,
+      parentElement: null,
+      getAttribute: () => '',
+      matches: () => false,
+      closest: () => null,
+      querySelectorAll: (sel) => {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(el);
+        if (sel.includes('table')) return out.filter((n) => n.tagName === 'TABLE');
+        if (sel === 'thead tr') {
+          const th = out.find((n) => n.tagName === 'THEAD');
+          return th ? (th.children || []).filter((n) => n.tagName === 'TR') : [];
+        }
+        if (sel === 'tbody tr') {
+          const tb = out.find((n) => n.tagName === 'TBODY');
+          return tb ? (tb.children || []).filter((n) => n.tagName === 'TR') : [];
+        }
+        if (sel === 'tr') return out.filter((n) => n.tagName === 'TR');
+        if (sel === 'th, td') return (el.children || []).filter((n) => n.tagName === 'TH' || n.tagName === 'TD');
+        return [];
+      },
+      querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
+    };
+    for (const ch of children) ch.parentElement = el;
+    return el;
+  };
+
+  const ths = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => makeEl({ tag: 'TH', text: d }));
+  const makeRow = (vals) => makeEl({ tag: 'TR', children: vals.map((v) => makeEl({ tag: 'TD', text: String(v) })) });
+  const miniCal = makeEl({
+    tag: 'TABLE',
+    children: [
+      makeEl({ tag: 'THEAD', children: [makeEl({ tag: 'TR', children: ths })] }),
+      makeEl({
+        tag: 'TBODY',
+        children: [
+          makeRow([30, 1, 2, 3, 4, 5, 6]),
+          makeRow([7, 8, 9, 10, 11, 12, 13]),
+          makeRow([14, 15, 16, 17, 18, 19, 20]),
+          makeRow([21, 22, 23, 24, 25, 26, 27]),
+        ],
+      }),
+    ],
+  });
+  const doc = makeEl({ tag: 'BODY', children: [miniCal] });
+
+  const ctx = {
+    console, URL, Date, RegExp, Map, Set, Array, Object, String, Number, Math, JSON,
+    location: { origin: 'https://bnds.managebac.cn', pathname: '/student/calendar', href: '', hash: '' },
+    document: doc,
+    chrome: { runtime: { onMessage: { addListener: () => {} }, sendMessage: () => {} } },
+  };
+  vm.runInNewContext(scriptSrc, ctx);
+  const parsed = ctx.__parseTt(doc);
+  assert.deepEqual(parsed.slots, []);
+  assert.deepEqual(parsed.datedEvents, []);
+});
+
+test('v0.5.1 LocalStore: healDbInPlace purges numeric mini-calendar timetable slots while keeping valid slots', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-tt-heal-'));
+  const dbPath = path.join(tmpDir, 'db.json');
+  try {
+    const db = {
+      version: 2,
+      profileId: 'bnds-ap-newui',
+      dataset: {
+        source: 'live',
+        syncedAt: new Date().toISOString(),
+        courses: [],
+        tasks: [],
+        timetable: {
+          mode: 'weekly',
+          source: 'sync',
+          slots: [
+            { weekday: 2, period: '30', start: '', end: '', courseName: '1', room: '' },
+            { weekday: 3, period: '30', start: '', end: '', courseName: '2', room: '' },
+            { weekday: 5, period: '7', start: '', end: '', courseName: '12', room: '' },
+            { weekday: 1, period: '1', start: '08:00', end: '08:45', courseName: 'AP Chemistry 10', room: 'Lab 201' },
+          ],
+          datedEvents: [],
+        },
+      },
+      snapshots: [],
+      events: [],
+      localDone: {},
+      manualTasks: [],
+      settings: {
+        theme: 'light',
+        useWeightedGpa: false,
+        gpaRulesCompleted: true,
+        gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43),
+        courseOverrides: {},
+      },
+    };
+    fs.writeFileSync(dbPath, JSON.stringify(db, null, 2));
+
+    const store = new LocalStore(tmpDir);
+    const st = store.getState();
+    assert.equal(st.dataset.timetable.slots.length, 1);
+    assert.equal(st.dataset.timetable.slots[0].courseName, 'AP Chemistry 10');
+    assert.equal(st.dataset.timetable.slots[0].room, 'Lab 201');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

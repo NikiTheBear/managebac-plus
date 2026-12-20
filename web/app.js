@@ -402,6 +402,27 @@ function coursePointOf(res, portfolio, settings) {
   return res.weightedPoint ?? res.unweightedPoint ?? null;
 }
 
+function hasCourseSim(simObj) {
+  if (!simObj || typeof simObj !== 'object') return false;
+  return (
+    simObj.finalExamPercent != null
+    || Boolean(simObj.categoryOverrides && Object.keys(simObj.categoryOverrides).length > 0)
+    || simObj.otherAssumePercent != null
+    || (Array.isArray(simObj.hypotheticalTasks) && simObj.hypotheticalTasks.length > 0)
+  );
+}
+
+function isValidTimetableItem(item) {
+  if (!item || typeof item !== 'object' || !item.courseName) return false;
+  const name = String(item.courseName).trim();
+  if (name.length < 2 || /^\d+$/.test(name) || /^\d{1,2}[:/-]\d{1,2}$/.test(name)) return false;
+  const periodStr = item.period !== '' && item.period !== null && item.period !== undefined
+    ? String(item.period).trim()
+    : '';
+  if (periodStr && /^\d+$/.test(periodStr) && Number(periodStr) > 15 && !item.start) return false;
+  return true;
+}
+
 function stripFinalSims(simulations = {}) {
   const out = {};
   for (const [k, v] of Object.entries(simulations || {})) {
@@ -699,7 +720,7 @@ function renderGpaTab(el) {
   if ((dataset.courses || []).length === 0) return renderEmptyOnboarding(el);
 
   const rules = settings.gpaRules;
-  const basePortfolio = evaluatePortfolio(dataset.courses, settings, stripFinalSims(simulations));
+  const basePortfolio = evaluatePortfolio(dataset.courses, settings, {});
   const portfolio = evaluatePortfolio(dataset.courses, settings, simulations);
   const rulesOk = Boolean(portfolio.rulesStatus?.configured);
 
@@ -725,7 +746,7 @@ function renderGpaTab(el) {
     return vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
   })();
 
-  const hasAnyFinalSim = primaryResults.some((r) => simulations[r.course.id]?.finalExamPercent !== undefined && simulations[r.course.id]?.finalExamPercent !== null);
+  const hasAnyFinalSim = primaryResults.some((r) => hasCourseSim(simulations[r.course.id]));
   const maxGpa = Math.max(0.1, toNum(rules?.maxGpa, 4.3) || 4.3);
   const baseGpaVal = basePortfolio.primaryGpa;
   const simGpaVal = portfolio.primaryGpa;
@@ -736,8 +757,14 @@ function renderGpaTab(el) {
   const gaugeOffset = gaugeCirc * (1 - gaugePct);
 
   // Next-Class Radar chip
-  const hasTimetable = (dataset.timetable?.datedEvents || []).length > 0 || (dataset.timetable?.slots || []).length > 0;
-  const clsNow = hasTimetable ? resolveClassNow(dataset.timetable, settings.bellSchedule, new Date()) : null;
+  const rawTimetable = dataset.timetable || {};
+  const cleanTimetable = {
+    ...rawTimetable,
+    slots: (rawTimetable.slots || []).filter(isValidTimetableItem),
+    datedEvents: (rawTimetable.datedEvents || []).filter(isValidTimetableItem),
+  };
+  const hasTimetable = cleanTimetable.datedEvents.length > 0 || cleanTimetable.slots.length > 0;
+  const clsNow = hasTimetable ? resolveClassNow(cleanTimetable, settings.bellSchedule, new Date()) : null;
   let radarHtml = '';
   if (!hasTimetable) {
     radarHtml = `
@@ -877,8 +904,30 @@ function renderGpaTab(el) {
     `;
   };
 
-  // Sprint simulator base map
+  // Sprint simulator base map & projection renderer
   const baseByCourse = new Map(basePortfolio.results.map((r) => [r.course.id, r]));
+  const topBandLabel = getSortedBands(rules)[0]?.label || 'A+';
+  const buildSprintProjHtml = (rowRes, bRes, projPct, gp, theme) => {
+    const disabled = !(rowRes.finalWeight > 0);
+    const projBand = scoreToBand(projPct, rules);
+    const bc = projBand?.color || theme.accent;
+    const maxWith100 = disabled
+      ? bRes.currentPercent
+      : (Number(rowRes.preFinalContribution || 0) + 100 * (rowRes.finalWeight / 100));
+    const maxBand = scoreToBand(maxWith100, rules);
+    const showHint = rulesOk && !disabled && projBand?.label !== topBandLabel;
+    const hintHtml = showHint
+      ? `<div class="sprint-formula-hint">平时 ${Math.round(100 - rowRes.finalWeight)}% + 期末 ${rowRes.finalWeight}% · 期末满分最高 ${fmtPct(maxWith100, rules)} (${esc(maxBand?.label || '—')})</div>`
+      : '';
+    return `
+      <div class="sprint-proj-main">
+        <strong>${fmtPct(projPct, rules)}</strong>
+        <span class="pill" style="background:${hexToRgba(bc, 0.16)};color:${bc};">${esc(projBand?.label || '—')}</span>
+        ${gp !== null ? `<span class="muted">${fmtGpa(gp, rules)}</span>` : ''}
+      </div>
+      ${hintHtml}
+    `;
+  };
 
   const customTarget = ui.customTargetPct[cid] !== undefined
     ? ui.customTargetPct[cid]
@@ -1098,7 +1147,7 @@ function renderGpaTab(el) {
         <div class="sprint-head">
           <div>
             <h2 class="card-title" style="font-size:17px;">🚀 全科期末总分模拟器（All-in-One Final Sprint Simulator）</h2>
-            <div class="muted" style="margin-top:3px;">同时拖动多科期末滑块，顶部 GPA 圆环与总绩点 60fps 实时联动，松手自动保存</div>
+            <div class="muted" style="margin-top:3px;">以下滑块模拟各科「期末考试」分数（仅占期末权重，按平时成绩 + 期末加权合成最终总评），顶部 GPA 实时联动</div>
           </div>
           <div class="row">
             <div class="sprint-summary-bar">
@@ -1110,23 +1159,39 @@ function renderGpaTab(el) {
           </div>
         </div>
         <div class="row" style="margin-bottom:14px;">
-          <button class="btn btn-xs" id="sprint-preset-cur" type="button">按当前水平</button>
-          <button class="btn btn-xs btn-primary" id="sprint-preset-95" type="button">全科冲 95%</button>
-          <button class="btn btn-xs" id="sprint-preset-85" type="button">全科保 85%</button>
-          <button class="btn btn-xs btn-danger" id="sprint-preset-reset" type="button">重置模拟</button>
+          <button class="btn btn-xs" id="sprint-preset-cur" type="button">期末按当前均分</button>
+          <button class="btn btn-xs btn-primary" id="sprint-preset-95" type="button">期末全考 95%</button>
+          <button class="btn btn-xs" id="sprint-preset-100" type="button">期末全考 100%（极限最高）</button>
+          <button class="btn btn-xs" id="sprint-preset-85" type="button">期末全考 85%</button>
+          <button class="btn btn-xs btn-danger" id="sprint-preset-reset" type="button">清空全部模拟</button>
+        </div>
+
+        <div class="sprint-col-head" aria-hidden="true">
+          <span>课程（当前平时总评）</span>
+          <span class="sprint-col-center">期末占比</span>
+          <span class="sprint-col-slider">模拟期末考试分 (0–100%)</span>
+          <span class="sprint-col-right">合成最终总评 &amp; 绩点</span>
+          <span class="sprint-col-center">操作</span>
         </div>
 
         <div class="sprint-list">
           ${primaryResults.map((r) => {
             const theme = getSubjectTheme(r.course.name, r.track);
             const bRes = baseByCourse.get(r.course.id) || r;
-            const savedFinal = simulations[r.course.id]?.finalExamPercent;
-            const curVal = savedFinal !== undefined && savedFinal !== null
-              ? Number(savedFinal)
+            const simObj = simulations[r.course.id] || {};
+            const hasTunedCats = Boolean(
+              (simObj.categoryOverrides && Object.keys(simObj.categoryOverrides).length > 0)
+              || simObj.otherAssumePercent != null
+              || (Array.isArray(simObj.hypotheticalTasks) && simObj.hypotheticalTasks.length > 0),
+            );
+            const hasSavedFinal = simObj.finalExamPercent !== undefined && simObj.finalExamPercent !== null;
+            const curVal = hasSavedFinal
+              ? Number(simObj.finalExamPercent)
               : (bRes.currentPercent !== null ? roundTo(Math.max(0, Math.min(100, bRes.currentPercent)), 1) : 90);
             const disabled = !(r.finalWeight > 0);
-            const projPct = disabled ? bRes.currentPercent : (bRes.preFinalContribution + curVal * (r.finalWeight / 100));
-            const projBand = scoreToBand(projPct, rules);
+            const projPct = disabled
+              ? bRes.currentPercent
+              : (Number(r.preFinalContribution || 0) + curVal * (r.finalWeight / 100));
             const gp = rulesOk ? coursePointOf(r, portfolio, settings) : null;
             return `
               <div class="sprint-row" style="${subjectStyleVars(theme)}" data-sprint-row="${esc(r.course.id)}">
@@ -1134,20 +1199,21 @@ function renderGpaTab(el) {
                   <div class="cc-icon" style="width:30px;height:30px;font-size:15px;" aria-hidden="true">${theme.icon}</div>
                   <div class="sprint-course-info">
                     <div class="sprint-course-name" title="${esc(r.course.name)}">${esc(r.course.name)}</div>
-                    <div class="sprint-course-cur">当前 ${fmtPct(bRes.currentPercent, rules)} (${esc(bRes.currentBand?.label || '—')})</div>
+                    <div class="sprint-course-cur">
+                      <span>当前 ${fmtPct(bRes.currentPercent, rules)} (${esc(bRes.currentBand?.label || '—')})</span>
+                      ${hasTunedCats ? '<span class="sprint-tuned-tag">含分类微调</span>' : ''}
+                    </div>
                   </div>
                 </div>
-                <span class="pill" style="background:${theme.soft};color:${theme.accent};">期末 ${r.finalWeight}%</span>
+                <span class="pill sprint-weight-pill" style="background:${theme.soft};color:${theme.accent};">期末 ${r.finalWeight}%</span>
                 <div class="sprint-slider-wrap">
                   <input class="sprint-slider" type="range" min="0" max="100" step="0.5" value="${curVal}"
                     data-sprint-slider="${esc(r.course.id)}" ${disabled ? 'disabled' : ''}
                     aria-label="${esc(r.course.name)} 期末模拟分数" />
                 </div>
-                <div class="sprint-val" data-sprint-val="${esc(r.course.id)}">${disabled ? '定分' : `${curVal}%`}</div>
+                <div class="sprint-val ${!disabled && !hasSavedFinal ? 'idle' : ''}" data-sprint-val="${esc(r.course.id)}">${disabled ? '定分' : (hasSavedFinal ? `${curVal}%` : `未锁 · ${curVal}%`)}</div>
                 <div class="sprint-proj" data-sprint-proj="${esc(r.course.id)}">
-                  <strong>${fmtPct(projPct, rules)}</strong>
-                  <span class="pill" style="background:${hexToRgba(projBand?.color || theme.accent, 0.16)};color:${projBand?.color || theme.accent};">${esc(projBand?.label || '—')}</span>
-                  ${gp !== null ? `<span class="muted">${fmtGpa(gp, rules)}</span>` : ''}
+                  ${buildSprintProjHtml(r, bRes, projPct, gp, theme)}
                 </div>
                 <button class="btn btn-xs" type="button" data-sprint-tune="${esc(r.course.id)}">精调</button>
               </div>
@@ -1396,17 +1462,17 @@ function renderGpaTab(el) {
 
   // All-in-One Final Sprint Simulator — 60fps live preview + persist on change
   const sprintSliders = Array.from(el.querySelectorAll('[data-sprint-slider]'));
-  const readPreviewSims = () => {
+  const readPreviewSims = (changedCid) => {
     const preview = deepClone(appState.simulations || {});
-    for (const sl of sprintSliders) {
-      if (sl.disabled) continue;
-      const scid = sl.dataset.sprintSlider;
-      if (!preview[scid]) preview[scid] = {};
-      preview[scid].finalExamPercent = Number(sl.value);
+    if (!changedCid) return preview;
+    const sl = sprintSliders.find((s) => s.dataset.sprintSlider === changedCid);
+    if (sl && !sl.disabled) {
+      if (!preview[changedCid]) preview[changedCid] = {};
+      preview[changedCid].finalExamPercent = Number(sl.value);
     }
     return preview;
   };
-  const updateSprintLive = (previewSims) => {
+  const updateSprintLive = (previewSims, changedCid) => {
     const nextPort = evaluatePortfolio(dataset.courses, settings, previewSims);
     const nextSimGpa = nextPort.primaryGpa;
     const nextDelta = rulesOk && baseGpaVal !== null && nextSimGpa !== null ? nextSimGpa - baseGpaVal : null;
@@ -1439,51 +1505,71 @@ function renderGpaTab(el) {
     if (heroSimDelta) heroSimDelta.textContent = nextDelta !== null ? fmtDeltaGpa(nextDelta, rules) : '';
 
     for (const sl of sprintSliders) {
-      if (sl.disabled) continue;
       const scid = sl.dataset.sprintSlider;
       const val = Number(sl.value);
-      const valEl = el.querySelector(`[data-sprint-val="${CSS.escape(scid)}"]`);
-      if (valEl) valEl.textContent = `${val}%`;
+      if (scid === changedCid && !sl.disabled) {
+        const valEl = el.querySelector(`[data-sprint-val="${CSS.escape(scid)}"]`);
+        if (valEl) {
+          valEl.classList.remove('idle');
+          valEl.textContent = `${val}%`;
+        }
+      }
       const rowRes = nextPort.results.find((r) => r.course.id === scid);
+      const bRes = baseByCourse.get(scid) || rowRes;
       const projEl = el.querySelector(`[data-sprint-proj="${CSS.escape(scid)}"]`);
       if (rowRes && projEl) {
         const theme = getSubjectTheme(rowRes.course.name, rowRes.track);
-        const bc = rowRes.effectiveBand?.color || theme.accent;
+        const disabled = !(rowRes.finalWeight > 0);
+        const projPct = disabled
+          ? bRes.currentPercent
+          : (Number(rowRes.preFinalContribution || 0) + val * (rowRes.finalWeight / 100));
         const gp = rulesOk ? coursePointOf(rowRes, nextPort, settings) : null;
-        projEl.innerHTML = `<strong>${fmtPct(rowRes.effectivePercent, rules)}</strong> <span class="pill" style="background:${hexToRgba(bc, 0.16)};color:${bc};">${esc(rowRes.effectiveBand?.label || '—')}</span>${gp !== null ? ` <span class="muted">${fmtGpa(gp, rules)}</span>` : ''}`;
+        projEl.innerHTML = buildSprintProjHtml(rowRes, bRes, projPct, gp, theme);
       }
     }
   };
 
   sprintSliders.forEach((sl) => {
-    sl.addEventListener('input', () => updateSprintLive(readPreviewSims()));
+    sl.addEventListener('input', () => {
+      const scid = sl.dataset.sprintSlider;
+      updateSprintLive(readPreviewSims(scid), scid);
+    });
     sl.addEventListener('change', async () => {
-      appState.simulations = readPreviewSims();
+      appState.simulations = readPreviewSims(sl.dataset.sprintSlider);
       await saveSims();
     });
   });
 
   const applySprintPreset = async (mode) => {
+    if (mode === 'reset') {
+      appState.simulations = {};
+      await saveSims();
+      toast('已清空全部模拟，已还原至 MB 官方成绩');
+      renderGpaTab(el);
+      return;
+    }
     const nextSims = deepClone(appState.simulations || {});
     for (const r of primaryResults) {
       const scid = r.course.id;
-      if (mode === 'reset') {
-        if (nextSims[scid]) delete nextSims[scid].finalExamPercent;
-      } else if (r.finalWeight > 0) {
+      if (r.finalWeight > 0) {
         const bRes = baseByCourse.get(scid) || r;
         const target = mode === 'cur'
           ? (bRes.currentPercent !== null ? roundTo(Math.max(0, Math.min(100, bRes.currentPercent)), 1) : 90)
-          : (mode === '95' ? 95 : 85);
+          : (mode === '100' ? 100 : (mode === '95' ? 95 : 85));
         nextSims[scid] = { ...(nextSims[scid] || {}), finalExamPercent: target };
       }
     }
     appState.simulations = nextSims;
     await saveSims();
-    toast(mode === 'reset' ? '已重置全部期末模拟' : (mode === 'cur' ? '已按当前水平设置全科期末' : `已设置全科期末 ${mode}%`));
+    const msg = mode === 'cur'
+      ? '已按当前均分设置全科期末'
+      : (mode === '100' ? '已设置全科期末 100%（极限最高）' : `已设置全科期末 ${mode}%`);
+    toast(msg);
     renderGpaTab(el);
   };
   el.querySelector('#sprint-preset-cur')?.addEventListener('click', () => applySprintPreset('cur'));
   el.querySelector('#sprint-preset-95')?.addEventListener('click', () => applySprintPreset('95'));
+  el.querySelector('#sprint-preset-100')?.addEventListener('click', () => applySprintPreset('100'));
   el.querySelector('#sprint-preset-85')?.addEventListener('click', () => applySprintPreset('85'));
   el.querySelector('#sprint-preset-reset')?.addEventListener('click', () => applySprintPreset('reset'));
 
@@ -2227,13 +2313,18 @@ function renderScheduleTab(el) {
   const { settings, dataset, profiles, diagnostics, lastSyncReport } = appState;
   const bell = settings.bellSchedule || [];
   const courses = dataset.courses || [];
-  const timetable = dataset.timetable || {};
-  const hasTimetable = (timetable.datedEvents || []).length > 0 || (timetable.slots || []).length > 0;
+  const rawTimetable = dataset.timetable || {};
+  const cleanTimetable = {
+    ...rawTimetable,
+    slots: (rawTimetable.slots || []).filter(isValidTimetableItem),
+    datedEvents: (rawTimetable.datedEvents || []).filter(isValidTimetableItem),
+  };
+  const hasTimetable = cleanTimetable.datedEvents.length > 0 || cleanTimetable.slots.length > 0;
   const now = new Date();
   const nowMin = now.getHours() * 60 + now.getMinutes();
 
-  const cls = resolveClassNow(timetable, bell, now);
-  const week = buildWeekTimetable(timetable, bell, now, ui.scheduleWeekOffset);
+  const cls = resolveClassNow(cleanTimetable, bell, now);
+  const week = buildWeekTimetable(cleanTimetable, bell, now, ui.scheduleWeekOffset);
   const att = summarizeAttendance(dataset.attendance, settings.attendanceWarningThreshold);
 
   const syncModeLabel = {
@@ -2263,9 +2354,10 @@ function renderScheduleTab(el) {
   const extraUnmatched = new Map();
   for (const day of week.days || []) {
     for (const item of day.items || []) {
-      const pk = item.period !== '' && item.period !== null && item.period !== undefined ? String(item.period) : '';
+      const pk = item.period !== '' && item.period !== null && item.period !== undefined ? String(item.period).trim() : '';
       if (pk && periodMeta.has(pk)) continue;
       if (pk) {
+        if (/^\d+$/.test(pk) && Number(pk) > 15 && !item.start) continue;
         if (!periodMeta.has(pk)) {
           periodKeys.push(pk);
           periodMeta.set(pk, { label: `第 ${pk} 节`, start: item.start || '', end: item.end || '' });
@@ -2368,11 +2460,11 @@ function renderScheduleTab(el) {
         ${!hasTimetable ? `
           <div class="tt-onboard-grid">
             ${renderTtImportDrawerHtml()}
-            ${renderTtEditorDrawerHtml(bell, courses, timetable.slots || [])}
+            ${renderTtEditorDrawerHtml(bell, courses, cleanTimetable.slots)}
           </div>
         ` : `
           ${ui.ttImportOpen ? renderTtImportDrawerHtml() : ''}
-          ${ui.ttEditOpen ? renderTtEditorDrawerHtml(bell, courses, timetable.slots || []) : ''}
+          ${ui.ttEditOpen ? renderTtEditorDrawerHtml(bell, courses, cleanTimetable.slots) : ''}
           <div class="table-wrap">
             <table class="tt-tbl">
               <thead>
@@ -2396,7 +2488,7 @@ function renderScheduleTab(el) {
                         ${meta.start ? `<div class="muted tabnum" style="font-size:10.5px;">${esc(meta.start)}–${esc(meta.end)}</div>` : ''}
                       </td>
                       ${(week.days || []).map((d) => {
-                        const matched = (d.items || []).filter((item) => String(item.period ?? '') === pk);
+                        const matched = (d.items || []).filter((item) => String(item.period ?? '').trim() === pk);
                         if (matched.length === 0) return '<td></td>';
                         return `<td>${matched.map((item) => {
                           const theme = themeForClass(item);

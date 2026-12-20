@@ -1493,9 +1493,47 @@ function extractInlineTeacher(raw) {
   return m ? clean(m[1]) : '';
 }
 
+const STANDALONE_WEEKDAY_RE = /^(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|周一|周二|周三|周四|周五|周六|周日|星期[一二三四五六日天])$/i;
+
 function isEmptyTimetableCell(txt) {
   const s = clean(txt);
   return !s || /^[-–—]+$/.test(s) || /^(?:free(?:\s+period)?|lunch|no\s+class|recess|break)$/i.test(s);
+}
+
+function isValidTimetableCourseName(name) {
+  const s = clean(name);
+  if (!s || s.length < 2) return false;
+  if (/^\d+$/.test(s)) return false;
+  if (/^\d{1,2}[:/-]\d{1,2}$/.test(s)) return false;
+  if (STANDALONE_WEEKDAY_RE.test(s)) return false;
+  if (isEmptyTimetableCell(s)) return false;
+  return true;
+}
+
+function isMiniCalendarTable(table, headers, dataRows) {
+  const isExplicitTimetable = Boolean(table?.matches?.('table.timetable') || table?.closest?.('#timetable'));
+  if (isExplicitTimetable) return false;
+  if (table?.closest?.('.calendar, .datepicker, .flatpickr, .mini-calendar, [class*="datepicker"], [class*="mini-cal"], [class*="calendar-widget"]')) {
+    return true;
+  }
+  const hasWeekendHeader = headers.some((h) => /\b(?:sat(?:urday)?|sun(?:day)?)\b|周六|周日|星期六|星期日|星期天/i.test(h));
+  const weekdayHeaderCount = headers.filter((h) => parseTimetableWeekday(h) !== null).length;
+  const firstHeader = clean(headers[0] || '');
+  const firstHeaderIsTimeOrPeriod = /(?:time|period|slot|时间|节次|时段)/i.test(firstHeader);
+  if (!hasWeekendHeader && !(weekdayHeaderCount >= 6 && !firstHeaderIsTimeOrPeriod)) return false;
+
+  let nonEmptyCells = 0;
+  let bareNumberCells = 0;
+  for (const tr of dataRows) {
+    const cells = tr.querySelectorAll ? Array.from(tr.querySelectorAll('th, td')) : [];
+    for (const cell of cells) {
+      const txt = clean(cell.textContent);
+      if (!txt) continue;
+      nonEmptyCells += 1;
+      if (/^\d{1,2}$/.test(txt)) bareNumberCells += 1;
+    }
+  }
+  return nonEmptyCells > 0 && (bareNumberCells / nonEmptyCells) >= 0.5;
 }
 
 function extractCellDetails(el, fallbackPeriod, fallbackStart, fallbackEnd) {
@@ -1605,7 +1643,7 @@ function extractScheduleFromJsonData(root) {
 function finalizeTimetable(rawSlots, rawDated) {
   const datedMap = new Map();
   for (const ev of rawDated) {
-    if (!ev || !ev.date || !ev.courseName) continue;
+    if (!ev || !ev.date || !isValidTimetableCourseName(ev.courseName)) continue;
     const key = `${ev.date}|${ev.start || ''}|${ev.courseName.toLowerCase()}`;
     if (!datedMap.has(key)) datedMap.set(key, ev);
   }
@@ -1617,7 +1655,7 @@ function finalizeTimetable(rawSlots, rawDated) {
 
   const slotMap = new Map();
   for (const s of rawSlots) {
-    if (!s || s.weekday === null || s.weekday === undefined || !s.courseName) continue;
+    if (!s || s.weekday === null || s.weekday === undefined || !isValidTimetableCourseName(s.courseName)) continue;
     const key = `${s.weekday}|${s.start || ''}|${s.period || ''}|${s.courseName.toLowerCase()}`;
     if (!slotMap.has(key)) slotMap.set(key, s);
   }
@@ -1675,9 +1713,20 @@ function findTimetableIcsUrl(doc, origin) {
   const pushCandidate = (raw) => {
     const val = clean(raw);
     if (!val || !/\.ics(?:$|[?#])/i.test(val)) return;
+    let normalizedVal = val;
+    if (/^webcal:\/\//i.test(normalizedVal)) {
+      try {
+        const webcalUrl = new URL(normalizedVal.replace(/^webcal:\/\//i, 'https://'));
+        const originUrl = new URL(origin);
+        if (webcalUrl.hostname.toLowerCase() !== originUrl.hostname.toLowerCase()) return;
+        normalizedVal = webcalUrl.toString();
+      } catch {
+        return;
+      }
+    }
     let resolved;
     try {
-      resolved = new URL(val, origin);
+      resolved = new URL(normalizedVal, origin);
     } catch {
       return;
     }
@@ -1713,16 +1762,26 @@ function parseTimetable(doc) {
       : [];
     const bodyRows = Array.from(table.querySelectorAll('tbody tr'));
     const dataRows = bodyRows.length > 0 ? bodyRows : Array.from(table.querySelectorAll('tr')).slice(1);
+    if (isMiniCalendarTable(table, headers, dataRows)) continue;
     const tableSlots = [];
     const tableDated = [];
 
     dataRows.forEach((tr, rIdx) => {
       const cells = Array.from(tr.querySelectorAll('th, td'));
       if (cells.length < 2) return;
+      const nonEmptyBody = cells.slice(1)
+        .map((cell) => clean(cell.textContent))
+        .filter((txt) => !isEmptyTimetableCell(txt));
+      if (nonEmptyBody.length === 0 || nonEmptyBody.every((txt) => /^\d{1,2}$/.test(txt) || !isValidTimetableCourseName(txt))) {
+        return;
+      }
       const pText = clean(cells[0].textContent);
       const pMatch = /(\d+)/.exec(pText);
-      const period = pMatch ? pMatch[1] : String(rIdx + 1);
       const rowTime = extractTimePair(pText);
+      let period = pMatch ? pMatch[1] : String(rIdx + 1);
+      if (/^\d+$/.test(period) && Number(period) > 15 && !rowTime.start) {
+        period = '';
+      }
 
       for (let c = 1; c < cells.length; c++) {
         const cell = cells[c];
@@ -1735,14 +1794,17 @@ function parseTimetable(doc) {
         if (!date && (wd === null || wd < 1 || wd > 5)) continue;
 
         const details = extractCellDetails(cell, period, rowTime.start, rowTime.end);
-        if (!details.courseName || isEmptyTimetableCell(details.courseName)) continue;
+        if (!isValidTimetableCourseName(details.courseName)) continue;
+        const cellPeriod = (/^\d+$/.test(String(details.period || '').trim()) && Number(details.period) > 15 && !details.start)
+          ? ''
+          : details.period;
 
         if (date) {
           tableDated.push({
             date,
             dayLabel,
             weekday: wd ?? weekdayFromDateKey(date) ?? 0,
-            period: details.period,
+            period: cellPeriod,
             start: details.start,
             end: details.end,
             courseName: details.courseName,
@@ -1753,7 +1815,7 @@ function parseTimetable(doc) {
           tableSlots.push({
             weekday: wd,
             dayLabel,
-            period: details.period,
+            period: cellPeriod,
             start: details.start,
             end: details.end,
             courseName: details.courseName,
@@ -1806,8 +1868,7 @@ function parseTimetable(doc) {
       if (!date && (wd === null || wd < 0 || wd > 6)) continue;
 
       const details = extractCellDetails(el, el.getAttribute?.('data-period') || '', start, end);
-      if (!details.courseName || details.courseName.length < 2 || isEmptyTimetableCell(details.courseName)) continue;
-      if (/^(?:mon|tue|wed|thu|fri|sat|sun|\d{1,2}[:/-]\d{1,2})$/i.test(details.courseName)) continue;
+      if (!isValidTimetableCourseName(details.courseName)) continue;
 
       if (date) {
         datedEvents.push({
@@ -2018,13 +2079,17 @@ function collectCurrentPage() {
         : (currentCourse.overallPercent !== null ? '仅读取到 Overall，未发现分类行' : '当前页面尚未渲染 Task Category Averages'),
     });
   }
+  const isTimetableRoute = /(timetable|calendar|schedule|home)/i.test(location.pathname)
+    || /^\/student\/?$/i.test(location.pathname);
   return {
     schoolName,
     schoolOrigin: origin,
     semester,
     courses,
     tasks,
-    timetable: parseTimetable(document),
+    timetable: isTimetableRoute
+      ? parseTimetable(document)
+      : { mode: 'weekly', updatedAt: new Date().toISOString(), slots: [], datedEvents: [] },
     courseMetaMap,
   };
 }
@@ -2183,6 +2248,30 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
           }
           await tryFetchIcsFromDoc(doc);
           if (hasTimetableData(timetable) && timetableIcs) break;
+        } catch { /* ignore */ }
+      }
+    }
+
+    if (!hasTimetableData(timetable) && !timetableIcs) {
+      const jsonProbePaths = ['/student/timetable.json', '/student/calendar.json'];
+      for (const path of jsonProbePaths) {
+        try {
+          const r = await fetch(`${origin}${path}`, { credentials: 'include', cache: 'no-store' });
+          if (!r.ok) continue;
+          const rawText = await r.text();
+          if (!rawText || rawText.length > 5_000_000) continue;
+          let data;
+          try {
+            data = JSON.parse(rawText);
+          } catch {
+            continue;
+          }
+          const extracted = extractScheduleFromJsonData(data);
+          const candidate = finalizeTimetable(extracted.slots, extracted.datedEvents);
+          if (hasTimetableData(candidate)) {
+            timetable = candidate;
+            break;
+          }
         } catch { /* ignore */ }
       }
     }
