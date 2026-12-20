@@ -30,6 +30,11 @@ body {
 }
 .stat-l { font-size: 10.5px; color: #64748b; }
 .stat-v { font-size: 17px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.sync-meta {
+  font-size: 11px; line-height: 1.45; padding: 7px 9px;
+  border-radius: 8px; background: #fff; border: 1px solid #e2e8f0; color: #475569;
+  font-variant-numeric: tabular-nums;
+}
 .msg {
   font-size: 11.5px; line-height: 1.45; padding: 8px 10px;
   border-radius: 8px; background: #f1f5f9; color: #334155;

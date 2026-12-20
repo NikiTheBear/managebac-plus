@@ -9,7 +9,7 @@ const server = createAppServer();
 
 server.listen(port, host, () => {
   console.log('');
-  console.log('  ManageBac+ Local Workbench v0.2.0');
+  console.log('  ManageBac+ Local Workbench v0.3.0');
   console.log('  -----------------------------------------');
   console.log(`  Web App:   http://${host}:${port}`);
   console.log('  Extension: Load ~/Desktop/Project/managebac-plus/extension');

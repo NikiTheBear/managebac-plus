@@ -1,12 +1,44 @@
 /**
- * ManageBac+ Collector Service Worker (MV3)
- * 职责极简：
+ * ManageBac+ Collector Service Worker (MV3 · v0.3.0)
+ * 职责：
  *   1. 转发 content.js 采集的真实 BNDS 数据到本地 Web 服务 (http://127.0.0.1:4321/api/sync)
- *   2. 维护扩展本地轻量缓存（即使网页服务未启动也能在弹窗查看状态）
- *   3. 检测到新成绩/新任务变动时发送桌面通知并更新角标
+ *   2. 维护扩展本地轻量缓存（mbp_last_result / mbp_last_sync_report），离线时弹窗也可查看
+ *   3. 后台复用单个隐藏标签页补全缺失 Task Category Averages 的课程（SWEEP_COURSES_IN_BG_TAB）
+ *   4. 检测到新成绩/新任务变动时发送桌面通知并更新角标
  */
 
 const WEB_API = 'http://127.0.0.1:4321';
+const MAX_SWEEP_COURSES = 12;
+const SWEEP_TIMEOUT_MS = 5000;
+const SWEEP_POLL_INTERVAL_MS = 350;
+
+let bgSweepInProgress = false;
+let bgSweepTabId = null;
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+function isAllowedMbUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'https:' && /\.managebac\.cn$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function withSweepHash(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (!u.hash.includes('mbp_bg_sweep=1')) {
+      u.hash = 'mbp_bg_sweep=1';
+    }
+    return u.toString();
+  } catch {
+    return rawUrl;
+  }
+}
 
 async function checkServerHealth() {
   try {
@@ -19,7 +51,15 @@ async function checkServerHealth() {
 }
 
 async function pushSync(payload, silent = false) {
-  await chrome.storage.local.set({ mbp_last_payload: payload, mbp_last_sync_at: new Date().toISOString() });
+  const storagePatch = {
+    mbp_last_payload: payload,
+    mbp_last_sync_at: new Date().toISOString(),
+  };
+  if (payload?.syncReport) {
+    storagePatch.mbp_last_sync_report = payload.syncReport;
+  }
+  await chrome.storage.local.set(storagePatch);
+
   try {
     const r = await fetch(`${WEB_API}/api/sync`, {
       method: 'POST',
@@ -28,7 +68,9 @@ async function pushSync(payload, silent = false) {
     });
     if (!r.ok) return { ok: false, serverOnline: false, reason: `http_${r.status}` };
     const data = await r.json();
-    await chrome.storage.local.set({ mbp_last_result: data });
+    const resPatch = { mbp_last_result: data };
+    if (data?.syncReport) resPatch.mbp_last_sync_report = data.syncReport;
+    await chrome.storage.local.set(resPatch);
 
     if (data.newEventsCount > 0) {
       await chrome.action.setBadgeText({ text: String(data.newEventsCount) });
@@ -50,14 +92,121 @@ async function pushSync(payload, silent = false) {
 
 async function triggerActiveSync() {
   const tabs = await chrome.tabs.query({ url: 'https://*.managebac.cn/*' });
-  if (tabs.length === 0) {
+  const visibleTabs = tabs.filter((t) => t.id !== bgSweepTabId);
+  if (visibleTabs.length === 0) {
     return { ok: false, reason: 'no_mb_tab', hint: '请先在浏览器打开并登录 bnds.managebac.cn' };
   }
-  const target = tabs.find((t) => t.active) || tabs[0];
+  const target = visibleTabs.find((t) => t.active) || visibleTabs[0];
   try {
     return await chrome.tabs.sendMessage(target.id, { type: 'RUN_FULL_SYNC' });
   } catch {
     return { ok: false, reason: 'reload_mb_tab', hint: '请先刷新一下 ManageBac 标签页再同步' };
+  }
+}
+
+async function sweepCourseInTab(tabId, course) {
+  const targetId = String(course.id || '');
+  const deadline = Date.now() + SWEEP_TIMEOUT_MS;
+  let best = null;
+
+  while (Date.now() < deadline) {
+    try {
+      const res = await chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_CURRENT_RENDERED_PAGE' });
+      if (res?.ok && String(res.classId || '') === targetId) {
+        const score = (res.categories?.length || 0) * 10
+          + (res.overallPercent !== null && res.overallPercent !== undefined ? 5 : 0)
+          + (res.tasks?.length || 0);
+        const bestScore = best
+          ? (best.categories?.length || 0) * 10
+            + (best.overallPercent !== null && best.overallPercent !== undefined ? 5 : 0)
+            + (best.tasks?.length || 0)
+          : -1;
+        if (score >= bestScore) best = res;
+        if (Array.isArray(res.categories) && res.categories.length > 0) {
+          break;
+        }
+      }
+    } catch {
+      // 页面跳转或 content script 尚未注入完成，等待下一轮轮询
+    }
+    await sleep(SWEEP_POLL_INTERVAL_MS);
+  }
+
+  const hasCat = Array.isArray(best?.categories) && best.categories.length > 0;
+  const hasOverall = best?.overallPercent !== null && best?.overallPercent !== undefined;
+  return {
+    id: targetId,
+    overallPercent: hasOverall ? best.overallPercent : null,
+    overallLetter: best?.overallLetter || '',
+    categories: hasCat ? best.categories : [],
+    completionStats: best?.completionStats || null,
+    tasks: Array.isArray(best?.tasks) ? best.tasks : [],
+    semester: best?.semester || '',
+    method: (hasCat || hasOverall) ? (best?.method || 'background_tab') : 'none',
+    note: hasCat
+      ? '后台标签页补全成功'
+      : (hasOverall ? '后台标签页仅读取到 Overall' : '后台标签页等待超时，未发现分类均分'),
+  };
+}
+
+async function sweepCoursesInBgTab(rawCourses) {
+  if (bgSweepInProgress) {
+    return { ok: false, reason: 'sweep_in_progress', results: [], warnings: ['已有后台补全任务正在进行'] };
+  }
+  const courses = (Array.isArray(rawCourses) ? rawCourses : [])
+    .filter((c) => c && c.id && c.url && isAllowedMbUrl(c.url))
+    .slice(0, MAX_SWEEP_COURSES);
+  if (courses.length === 0) {
+    return { ok: true, results: [], warnings: [], sweptCount: 0, recoveredCount: 0 };
+  }
+
+  bgSweepInProgress = true;
+  const results = [];
+  const warnings = [];
+  let recoveredCount = 0;
+
+  try {
+    const firstUrl = withSweepHash(courses[0].url);
+    const tab = await chrome.tabs.create({ url: firstUrl, active: false });
+    bgSweepTabId = tab.id;
+
+    for (let i = 0; i < courses.length; i++) {
+      const course = courses[i];
+      if (i > 0) {
+        try {
+          await chrome.tabs.update(bgSweepTabId, { url: withSweepHash(course.url) });
+        } catch (err) {
+          warnings.push(`${course.name || course.id}: 后台导航失败 (${err?.message || 'error'})`);
+          continue;
+        }
+      }
+      const res = await sweepCourseInTab(bgSweepTabId, course);
+      results.push(res);
+      if (res.categories.length > 0 || res.overallPercent !== null) {
+        recoveredCount += 1;
+      } else {
+        warnings.push(`${course.name || course.id}: 后台标签页超时未提取到分类均分`);
+      }
+    }
+
+    return { ok: true, results, warnings, sweptCount: courses.length, recoveredCount };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: String(err?.message || err),
+      results,
+      warnings: warnings.concat([`后台补全异常: ${String(err?.message || err)}`]),
+      sweptCount: courses.length,
+      recoveredCount,
+    };
+  } finally {
+    if (bgSweepTabId !== null) {
+      try {
+        await chrome.tabs.remove(bgSweepTabId);
+      } catch { /* ignore */ }
+    }
+    bgSweepTabId = null;
+    bgSweepInProgress = false;
   }
 }
 
@@ -69,7 +218,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     switch (msg?.type) {
       case 'PUSH_SYNC':
+        // 阻止后台补全临时标签页触发递归或重复推送
+        if (bgSweepInProgress && sender?.tab?.id && sender.tab.id === bgSweepTabId) {
+          sendResponse({ ok: true, skipped: 'bg_sweep_tab' });
+          return;
+        }
         sendResponse(await pushSync(msg.payload, Boolean(msg.silent)));
+        return;
+      case 'SWEEP_COURSES_IN_BG_TAB':
+        sendResponse(await sweepCoursesInBgTab(msg.courses));
         return;
       case 'PUSH_DIAGNOSTIC': {
         await fetch(`${WEB_API}/api/diagnostic`, {
@@ -86,7 +243,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'GET_POPUP_STATE': {
         const [health, local] = await Promise.all([
           checkServerHealth(),
-          chrome.storage.local.get(['mbp_last_result', 'mbp_last_sync_at']),
+          chrome.storage.local.get(['mbp_last_result', 'mbp_last_sync_report', 'mbp_last_sync_at']),
         ]);
         sendResponse({ health, local });
         return;

@@ -1,12 +1,12 @@
 /**
- * ManageBac+ 本地零依赖 API + Web 静态服务器
+ * ManageBac+ 本地零依赖 API + Web 静态服务器（含 SSE 实时推送）
  * 默认监听 http://127.0.0.1:4321（仅本机可访问，保护学生成绩隐私）
  */
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { PROFILES } from '../profiles/index.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { GPA_RULE_TEMPLATES, PROFILES } from '../profiles/index.js';
 import { exportTasksToIcs } from '../shared/ical.js';
 import { LocalStore } from './store.mjs';
 
@@ -42,7 +42,7 @@ function setCors(req, res) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 }
 
@@ -77,7 +77,7 @@ function readJsonBody(req, limitBytes = 4 * 1024 * 1024) {
 function serveStaticFile(res, baseDir, relPath) {
   const safeBase = path.resolve(baseDir);
   const target = path.resolve(safeBase, '.' + relPath);
-  if (!target.startsWith(safeBase)) {
+  if (target !== safeBase && !target.startsWith(safeBase + path.sep)) {
     res.statusCode = 403;
     res.end('Forbidden');
     return true;
@@ -93,8 +93,32 @@ function serveStaticFile(res, baseDir, relPath) {
 
 export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
   const store = new LocalStore(dataDir);
+  const sseClients = new Set();
 
-  return http.createServer(async (req, res) => {
+  const heartbeat = setInterval(() => {
+    for (const client of sseClients) {
+      try {
+        client.write(': ping\n\n');
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }, 25000);
+  if (typeof heartbeat.unref === 'function') heartbeat.unref();
+
+  function emitStateUpdated(reason) {
+    const payload = JSON.stringify({ reason, at: new Date().toISOString() });
+    const frame = `event: state_updated\ndata: ${payload}\n\n`;
+    for (const client of sseClients) {
+      try {
+        client.write(frame);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  const server = http.createServer(async (req, res) => {
     setCors(req, res);
     if (req.method === 'OPTIONS') {
       res.statusCode = 204;
@@ -106,16 +130,34 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
     const pathname = urlObj.pathname;
 
     try {
+      // === SSE Live Stream ===
+      if (pathname === '/api/stream' && req.method === 'GET') {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          'Connection': 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        res.write(': connected\n\n');
+        sseClients.add(res);
+        req.on('close', () => {
+          sseClients.delete(res);
+        });
+        return;
+      }
+
       // === REST API ===
       if (pathname === '/api/health' && req.method === 'GET') {
         const st = store.getState();
         return sendJson(res, 200, {
           ok: true,
           app: 'ManageBac+ Local Server',
-          version: '0.2.0',
+          version: '0.3.0',
           source: st.dataset.source,
-          courseCount: st.dataset.courses.length,
+          courseCount: (st.dataset.courses || []).length,
+          taskCount: (st.dataset.tasks || []).length,
           syncedAt: st.dataset.syncedAt,
+          lastSyncReport: st.lastSyncReport || null,
         });
       }
 
@@ -123,52 +165,87 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         return sendJson(res, 200, {
           ...store.getState(),
           profiles: PROFILES.map(({ classifyCourse, ...rest }) => rest),
+          gpaRuleTemplates: GPA_RULE_TEMPLATES,
         });
+      }
+
+      if (pathname === '/api/gpa-rules' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          ok: true,
+          gpaRules: store.getGpaRules(),
+          templates: GPA_RULE_TEMPLATES,
+        });
+      }
+
+      if (pathname === '/api/gpa-rules' && req.method === 'PUT') {
+        const body = await readJsonBody(req);
+        const rules = body?.gpaRules && typeof body.gpaRules === 'object' ? body.gpaRules : body;
+        const saved = store.setGpaRules(rules);
+        emitStateUpdated('gpa_rules');
+        return sendJson(res, 200, { ok: true, gpaRules: saved });
       }
 
       if (pathname === '/api/sync' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, store.ingestSync(body));
+        const result = store.ingestSync(body);
+        emitStateUpdated('sync');
+        return sendJson(res, 200, result);
       }
 
       if (pathname === '/api/settings' && req.method === 'PATCH') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, settings: store.updateSettings(body) });
+        const settings = store.updateSettings(body);
+        emitStateUpdated('settings');
+        return sendJson(res, 200, { ok: true, settings });
       }
 
       if (pathname === '/api/simulations' && req.method === 'PATCH') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, simulations: store.updateSimulations(body) });
+        const simulations = store.updateSimulations(body);
+        emitStateUpdated('simulations');
+        return sendJson(res, 200, { ok: true, simulations });
       }
 
       if (pathname === '/api/tasks' && req.method === 'POST') {
         const body = await readJsonBody(req);
         if (!body.title) return sendJson(res, 400, { ok: false, error: 'missing_title' });
-        return sendJson(res, 201, { ok: true, task: store.addCustomTask(body) });
+        const task = store.addCustomTask(body);
+        emitStateUpdated('tasks_add');
+        return sendJson(res, 201, { ok: true, task });
       }
 
       const taskDoneMatch = /^\/api\/tasks\/([^/]+)\/done$/.exec(pathname);
       if (taskDoneMatch && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, localDone: store.toggleTaskDone(decodeURIComponent(taskDoneMatch[1]), body.done) });
+        const localDone = store.toggleTaskDone(decodeURIComponent(taskDoneMatch[1]), body.done);
+        emitStateUpdated('tasks_done');
+        return sendJson(res, 200, { ok: true, localDone });
       }
 
       if (pathname === '/api/events/read' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, events: store.markEventsRead(body.ids || null) });
+        const events = store.markEventsRead(body.ids || null);
+        emitStateUpdated('events_read');
+        return sendJson(res, 200, { ok: true, events });
       }
 
       if (pathname === '/api/sample' && req.method === 'POST') {
-        return sendJson(res, 200, { ok: true, state: store.loadSamplePreview() });
+        const state = store.loadSamplePreview();
+        emitStateUpdated('sample');
+        return sendJson(res, 200, { ok: true, state });
       }
 
       if (pathname === '/api/diagnostic' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        return sendJson(res, 200, { ok: true, diagnostic: store.saveDiagnostic(body) });
+        const diagnostic = store.saveDiagnostic(body);
+        emitStateUpdated('diagnostic');
+        return sendJson(res, 200, { ok: true, diagnostic });
       }
 
       if (pathname === '/api/reset' && req.method === 'POST') {
-        return sendJson(res, 200, { ok: true, state: store.resetAll() });
+        const state = store.resetAll();
+        emitStateUpdated('reset');
+        return sendJson(res, 200, { ok: true, state });
       }
 
       if (pathname === '/api/export.ics' && req.method === 'GET') {
@@ -197,12 +274,27 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
 
       sendJson(res, 404, { ok: false, error: 'not_found' });
     } catch (err) {
-      sendJson(res, err.message === 'invalid_json' ? 400 : 500, { ok: false, error: String(err?.message || err) });
+      const code = err?.message === 'invalid_json'
+        || err?.message === 'invalid_gpa_rules'
+        || err?.message === 'invalid_gpa_rules_bands'
+        ? 400
+        : (err?.message === 'payload_too_large' ? 413 : 500);
+      sendJson(res, code, { ok: false, error: String(err?.message || err) });
     }
   });
+
+  server.on('close', () => {
+    clearInterval(heartbeat);
+    for (const client of sseClients) {
+      try { client.end(); } catch { /* ignore */ }
+    }
+    sseClients.clear();
+  });
+
+  return server;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT) || 4321;
   const host = '127.0.0.1';
   const server = createAppServer();

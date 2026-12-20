@@ -1,31 +1,31 @@
 # ManageBac+
 
-> 模块化 **「轻量采集插件 + 独立本地 Web 工作台」** 套件，让不同学校、不同课程体系的同学按自己的 ManageBac 类型选用最贴合的优化方案。
+> 模块化 **「轻量采集插件 + 独立本地 Web 工作台」** 套件，先 100% 打穿 **BNDS · New UI (`bnds.managebac.cn`)**，并预留可扩展的多课程体系 Profiles。
 
-当前版本 **v0.2.0** — 首个完整打磨的 Profile：**`BNDS · AP / PreAP / CNCC (New UI)`**。
+当前版本：**v0.3.0**
 
-## 为什么做插件 + 网页，而不是把所有东西塞进弹窗？
+## 核心亮点（按使用优先级打磨）
 
-1. **采集与展示彻底解耦**：Chrome 扩展极其克制（只挂载一个 `MB+` 胶囊），负责复用你的登录态静默抓取课程、`Task Category Averages` 与任务，不破坏 ManageBac 原生交互。
-2. **数据真正本地持久化**：网页自带零依赖本地服务（`http://127.0.0.1:4321`），把每次同步存成 `data/db.json` 与历史快照，能画真实 **GPA 走势曲线**、精准捕捉 **分类均分 / 新成绩 / 改分变动**。
-3. **多 Profile 可扩展**：不同学校/课程体系差异巨大，我们把每种 MB 类型拆成独立的 `profiles/*.js` 配置包，同学可以直接选用对应自己的包，也可以提交 PR 补充你的学校！
+1. **GPA 实时监控 + 期末反推 + 网页可视化规则配置（零改代码！）**
+   - 直接读取 ManageBac New UI 右侧 **`Task Category Averages`** 表（遇到 CSS 省略号截断单个权重时自动按 `100% - 其余权重` 推算，并显示 **`✓ 与 MB 官方总评一致`**）。
+   - 支持 **多未考分类联动反推**（例如同时有 `Final Exam`、`Quizzes`、`Participation` 未出分），可拖动期末滑块实时联动**全学期加权 / 未加权 GPA**，还可添加**假设新增测验/作业**实时试算。
+   - 独立 **`GPA 规则配置` 网页**（`#gpa-rules`）：不用碰任何源代码！支持 **空白填空模板**、**累加加分制 (`additive`)** 与 **独立加权表制 (`table`)** 双模式、四舍五入/截断、不及格不加权、排除关键词、单科覆盖表、底部实时试算沙盒条，以及 **JSON 导入/导出分享给同校同学**。
+2. **跨科统一作业与 DDL 中心（`#tasks`）**
+   - 汇总全部课程任务，自带未来 14 天 DDL 压力分布条、关键词/科目/类型/状态（含 `Not Assessed Yet`）筛选，支持 **看板 / 列表 / 月历** 三视图切换与 `.ics` 日历导出。
+3. **动态变动监控与历史快照（`#history`）**
+   - 本地服务（`127.0.0.1:4321`）持久化 `data/db.json` 与历史快照，自动记录新作业、DDL 变动、新出分、改分、分类均分变动、老师评语与状态变化，并支持 **SSE `/api/stream` 实时推送刷新网页**。
+4. **双通道 BNDS New UI 采集器（`extension/`）**
+   - 同时兼容 `<table>` 与非表格 flex/grid `Task Category Averages` 布局、独立横杠 `-` 未出分项、tooltip 全称还原、Turbo-frame 与内嵌 JSON 提取。
+   - 快速 `fetch()` 未抓到分类表时，自动回退到**单一可复用后台隐藏标签页渲染抓取**，并输出详细的 `syncReport` 同步健康面板与脱敏 DOM 诊断报告。
 
 ## 支持的 Profiles
 
 | Profile | 适用类型 | 状态 |
 | --- | --- | --- |
 | [`bnds-ap-newui`](profiles/bnds-ap-newui.js) | 北京十一学校（`bnds.managebac.cn`）New UI · AP / PreAP / DD / CNCC | **已可用（主力维护）** |
-| [`ibdp-newui`](profiles/ibdp-newui.js) | IBDP 1–7 分制 + CAS / EE / TOK | 规划中（欢迎贡献样本） |
-| [`myp-criteria`](profiles/myp-criteria.js) | IBMYP Criteria A–D（1–8） | 规划中（欢迎贡献样本） |
-| [`alevel-classic`](profiles/alevel-classic.js) | A-Level / IGCSE (A*–U) | 规划中（欢迎贡献样本） |
-
-## 核心功能（BNDS AP · New UI）
-
-- **直接对齐右侧 `Task Category Averages` 表**：自动读取每门课的 `Overall` 和各分类权重/均分（遇到省略号截断导致单个权重缺失时自动按 `100% - 其余权重` 推算），并与 ManageBac 官方总评实时核对（显示 `✓ 与 MB 官方一致`）。
-- **多未考分类联动反推器**：比如化学里同时存在 `Final Exam (20%)`、`Quizzes (5%)`、`Participation (5%)` 未出分，可分别设定未考平时项假设分，直接算出 `A+ / A / A-` 对应的 **Final Exam 最低分数**，拖动滑块实时联动**全学期加权 / 未加权 GPA**。
-- **自动识别 BNDS 课程轨道**：按课程代码自动归类 `AP` / `PreAP` / `DD` / `CNCC`，体育（`PE`）默认不计入 GPA（每门课均可在网页一键修改学分、加权分和是否计入 GPA）。
-- **作业与 DDL 看板 + 历史快照**：看板 / 列表 / 月历三视图、`.ics` 日历导出、真实本地 GPA 走势曲线与变动日志。
-- **下节课倒计时与可编辑作息表**：自由修改上下课时间以对齐学校真实铃声表。
+| [`ibdp-newui`](profiles/ibdp-newui.js) | IBDP 1–7 分制 + CAS / EE / TOK | 规划中 |
+| [`myp-criteria`](profiles/myp-criteria.js) | IBMYP Criteria A–D（1–8） | 规划中 |
+| [`alevel-classic`](profiles/alevel-classic.js) | A-Level / IGCSE (A*–U) | 规划中 |
 
 ## 快速开始（零依赖，无需 `npm install`）
 
@@ -39,31 +39,27 @@ npm run check
 npm start
 ```
 
-3. 打开浏览器 `chrome://extensions`（或 `edge://extensions`），开启 **开发者模式** → **加载已解压的扩展程序**，选择本仓库下的 **`extension/`** 文件夹。
-4. 登录 `https://bnds.managebac.cn`，点击页面右下角 **`MB+` → 同步全部课程到网页**（或点扩展图标一键同步）。
-5. 打开 `http://127.0.0.1:4321` 即可使用完整工作台！
-
-> 第一次打开仓库想先看界面？在网页空状态页面点 **「先载入 BNDS 结构样例预览」** 即可体验全部交互与多分类反推滑块。
+3. 打开 `chrome://extensions`（或 `edge://extensions`），开启 **开发者模式** → **加载已解压的扩展程序**，选择本仓库下的 **`extension/`** 文件夹。
+4. 打开并登录 `https://bnds.managebac.cn`，点击右下角 **`MB+` → 同步全部课程到网页**（或点扩展图标一键同步）。
+5. 打开 `http://127.0.0.1:4321`（扩展同步完成时网页会自动通过 SSE 刷新！）：
+   - 先到 **`GPA 规则配置`** 页填入或微调你们项目的 GPA 边界与加权规则，点 **「导出分享 JSON」** 还能直接发给同学导入。
+   - 若某门课同步异常，打开 **`课表与诊断`** 页查看每科 `syncReport` 详情，或点 `MB+ → 发送脱敏 DOM 诊断`。
 
 ## 目录结构
 
 ```text
 managebac-plus/
-├── profiles/     # 各 MB 类型的配置文件（BNDS AP 已实现 + IBDP / MYP / A-Level 蓝图）
-├── shared/       # 共享引擎（精确分类总评、多未考反推、Diff 快照、课表、iCal）
-├── server/       # 零依赖本地 REST API 与 data/db.json 快照存储（仅监听 127.0.0.1）
-├── web/          # 独立高颜值本地 Web 工作台
-├── extension/    # 极简 Chrome/Edge MV3 采集扩展
+├── profiles/     # 各 MB 类型的配置文件 + 4 份 GPA 规则模板
+├── shared/       # 共享引擎（双模式 GPA、多未考反推、假设测验、Diff 快照、课表、iCal）
+├── server/       # 零依赖本地 REST API + SSE /api/stream + data/db.json 存储
+├── web/          # 独立 Web 工作台（GPA 与反推 / DDL / 趋势 / GPA 规则配置 / 课表与诊断）
+├── extension/    # 轻量 Chrome/Edge MV3 采集扩展（含后台隐藏标签页渲染兜底）
 ├── scripts/      # build.mjs / start.mjs / generate-icons.mjs
-└── tests/        # node --test 单元与端到端 API 测试
+└── tests/        # node --test 单元、解析器回归与端到端 HTTP/SSE 测试
 ```
 
 ## 隐私说明
 
 - 所有同步数据仅存储在你自己的电脑 `data/db.json` 中，且 **`data/` 已被 `.gitignore` 严格忽略**，永远不会被提交到 Git。
-- 扩展不读取或保存你的密码，仅在你已登录的浏览器会话中同源读取你自己可见的页面。
-- 如需反馈某页面解析差异，可使用 `MB+ → 发送脱敏 DOM 诊断`（仅包含标题、脱敏路由与分类名，不含姓名或真实分数）。
-
-## 贡献新的 ManageBac Profile
-
-想为你自己的学校/课程体系添加一套专属优化包？复制 `profiles/ibdp-newui.js` 新建一份配置，并附上脱敏的页面结构说明提 PR 即可。
+- 扩展不读取或保存账号密码，仅在你已登录的同源浏览器会话中读取你自己可见的页面。
+- 脱敏 DOM 诊断仅保留容器标签/类名/路由模板，自动将数字替换为 `#` 并剥离个人信息。

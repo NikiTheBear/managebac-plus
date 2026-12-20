@@ -1,56 +1,255 @@
 /**
  * ManageBac+ 精确评分与多分类期末反推引擎
- * 核心支持 ManageBac New UI 的「Task Category Averages」直接计算：
- *   - 自动补全缺失的单一分类权重（如 CSS 省略号截断导致的单个未解析权重）
- *   - 与 ManageBac 官方 reported Overall 核对误差
- *   - 对 Final Exam / Quizzes / Participation 等多个未出分分类做联动假设与精确反推
+ * 核心支持：
+ *   - 完整 `gpaRules` Schema（additive / table 两种加权模式、round / truncate、精度控制、不及格不加权、上限钳位、正则排课）
+ *   - 平滑兼容旧版 `gradingScale`（`adaptLegacyScale`）
+ *   - 空白填空模板状态检测（`isRulesConfigured`）
+ *   - ManageBac New UI「Task Category Averages」直接计算 + 单一缺失权重自动补全
+ *   - 假设作业（`hypotheticalTasks`）分类均分融合与多未考分类期末反推
  */
+
+const DEFAULT_TRACK_META = {
+  ap:    { label: 'AP',    defaultCredits: 1.0, includeInGpa: true, color: '#0D9488' },
+  preap: { label: 'PreAP', defaultCredits: 1.0, includeInGpa: true, color: '#2563EB' },
+  dd:    { label: 'DD',    defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
+  cncc:  { label: 'CNCC',  defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
+};
 
 export function toNum(val, fallback = null) {
   if (val === null || val === undefined || val === '') return fallback;
+  if (typeof val === 'string' && val.trim() === '') return fallback;
   const n = Number(val);
   return Number.isFinite(n) ? n : fallback;
 }
 
+export function roundWithMode(val, digits = 2, mode = 'round') {
+  const n = toNum(val, null);
+  if (n === null) return null;
+  const d = Math.max(0, Math.floor(toNum(digits, 2)));
+  const f = 10 ** d;
+  const scaled = mode === 'truncate'
+    ? Math.trunc(n * f + Math.sign(n) * 1e-9)
+    : Math.round(n * f);
+  const res = scaled / f;
+  return res === 0 ? 0 : res;
+}
+
 export function roundTo(val, digits = 2) {
-  if (!Number.isFinite(val)) return null;
-  const f = 10 ** digits;
-  return Math.round(val * f) / f;
+  return roundWithMode(val, digits, 'round');
 }
 
 export function isFinalCategory(name = '') {
-  return /\b(final|exam|期末)\b/i.test(String(name || ''));
+  return /\b(final|exam)\b|期末/i.test(String(name || ''));
 }
 
-export function getSortedBands(scale) {
-  const bands = Array.isArray(scale?.bands) ? scale.bands : [];
-  return [...bands].sort((a, b) => b.min - a.min);
-}
-
-export function scoreToBand(percent, scale) {
-  const p = toNum(percent, null);
-  if (p === null) return { label: '—', min: null, gpa: null, color: '#94A3B8' };
-  const bands = getSortedBands(scale);
-  for (const b of bands) {
-    if (p >= b.min - 1e-6) return { ...b };
+function normalizeTrackMap(rawTracks, legacyBonuses) {
+  const out = {};
+  const keys = new Set([
+    ...Object.keys(DEFAULT_TRACK_META),
+    ...Object.keys(rawTracks || {}),
+    ...Object.keys(legacyBonuses || {}),
+  ]);
+  for (const key of keys) {
+    const meta = DEFAULT_TRACK_META[key] || { label: key.toUpperCase(), defaultCredits: 1.0, includeInGpa: true, color: '#64748B' };
+    const src = rawTracks?.[key];
+    if (src && typeof src === 'object') {
+      out[key] = {
+        label: src.label || meta.label,
+        bonus: src.bonus === null ? null : toNum(src.bonus, legacyBonuses?.[key] !== undefined ? toNum(legacyBonuses[key], null) : 0),
+        defaultCredits: toNum(src.defaultCredits, meta.defaultCredits) || 1.0,
+        includeInGpa: src.includeInGpa !== undefined ? Boolean(src.includeInGpa) : meta.includeInGpa,
+        color: src.color || meta.color,
+      };
+    } else if (legacyBonuses && key in legacyBonuses) {
+      out[key] = {
+        label: meta.label,
+        bonus: legacyBonuses[key] === null ? null : toNum(legacyBonuses[key], 0),
+        defaultCredits: meta.defaultCredits,
+        includeInGpa: meta.includeInGpa,
+        color: meta.color,
+      };
+    } else {
+      out[key] = {
+        label: meta.label,
+        bonus: 0,
+        defaultCredits: meta.defaultCredits,
+        includeInGpa: meta.includeInGpa,
+        color: meta.color,
+      };
+    }
   }
-  return bands.length > 0 ? { ...bands[bands.length - 1] } : { label: 'F', min: 0, gpa: 0, color: '#DC2626' };
+  return out;
 }
 
-export function bandByLabel(label, scale) {
+function normalizeBand(b) {
+  if (!b || typeof b !== 'object') return null;
+  const minPercent = toNum(b.minPercent !== undefined ? b.minPercent : b.min, null);
+  const unweightedGpa = toNum(b.unweightedGpa !== undefined ? b.unweightedGpa : b.gpa, null);
+  const weightedByTrack = b.weightedByTrack && typeof b.weightedByTrack === 'object'
+    ? { ...b.weightedByTrack }
+    : null;
+  return {
+    label: String(b.label || '').trim(),
+    minPercent,
+    min: minPercent,
+    unweightedGpa,
+    gpa: unweightedGpa,
+    color: b.color || '#64748B',
+    weightedByTrack,
+  };
+}
+
+/**
+ * 将 `settings`（含新版 `gpaRules` 或旧版 `gradingScale`）、或直接传入的规则对象归一化为 `gpaRules`。
+ */
+export function adaptLegacyScale(settingsOrRules) {
+  if (!settingsOrRules || typeof settingsOrRules !== 'object') return null;
+
+  let raw = settingsOrRules;
+  if (settingsOrRules.gpaRules && typeof settingsOrRules.gpaRules === 'object' && Array.isArray(settingsOrRules.gpaRules.bands)) {
+    raw = settingsOrRules.gpaRules;
+  } else if (settingsOrRules.gradingScale && typeof settingsOrRules.gradingScale === 'object' && Array.isArray(settingsOrRules.gradingScale.bands)) {
+    raw = settingsOrRules.gradingScale;
+  }
+
+  const bands = Array.isArray(raw.bands) ? raw.bands.map(normalizeBand).filter(Boolean) : [];
+  const tracks = normalizeTrackMap(raw.tracks, raw.trackBonuses);
+
+  return {
+    name: raw.name || '',
+    maxGpa: toNum(raw.maxGpa, null),
+    rounding: raw.rounding === 'truncate' ? 'truncate' : 'round',
+    precision: toNum(raw.precision, 2) === 3 ? 3 : 2,
+    gpaPrecision: toNum(raw.gpaPrecision, 3) === 2 ? 2 : 3,
+    weightingMode: raw.weightingMode === 'table' ? 'table' : 'additive',
+    noBonusOnFail: raw.noBonusOnFail !== false,
+    capWeightedGpa: Boolean(raw.capWeightedGpa),
+    defaultTargetLabel: raw.defaultTargetLabel || 'A+',
+    excludePatterns: Array.isArray(raw.excludePatterns) ? [...raw.excludePatterns] : [],
+    bands,
+    tracks,
+  };
+}
+
+/**
+ * 检测 GPA 规则是否已配置（区分空白填空模板与有效评分表）
+ */
+export function isRulesConfigured(gpaRules) {
+  const rules = adaptLegacyScale(gpaRules);
+  if (!rules || rules.bands.length === 0) {
+    return { configured: false, missingCount: 0, validBandsCount: 0 };
+  }
+  let validBandsCount = 0;
+  let missingCount = 0;
+  for (const b of rules.bands) {
+    if (b.minPercent !== null && b.unweightedGpa !== null) {
+      validBandsCount += 1;
+    } else {
+      missingCount += 1;
+    }
+  }
+  return {
+    configured: validBandsCount > 0 && missingCount === 0,
+    missingCount,
+    validBandsCount,
+  };
+}
+
+export function getSortedBands(gpaRules) {
+  const rules = adaptLegacyScale(gpaRules);
+  if (!rules) return [];
+  return rules.bands
+    .filter((b) => b.minPercent !== null && b.unweightedGpa !== null)
+    .sort((a, b) => b.minPercent - a.minPercent)
+    .map((b) => ({ ...b }));
+}
+
+export function scoreToBand(percent, gpaRules) {
+  const p = toNum(percent, null);
+  const emptyBand = { label: '—', minPercent: null, min: null, unweightedGpa: null, gpa: null, color: '#94A3B8', weightedByTrack: null };
+  if (p === null) return emptyBand;
+  const bands = getSortedBands(gpaRules);
+  if (bands.length === 0) return emptyBand;
+  for (const b of bands) {
+    if (p >= b.minPercent - 1e-6) return { ...b };
+  }
+  return { ...bands[bands.length - 1] };
+}
+
+export function bandByLabel(label, gpaRules) {
   if (!label) return null;
   const target = String(label).trim().toUpperCase();
-  return getSortedBands(scale).find((b) => b.label.toUpperCase() === target) || null;
+  return getSortedBands(gpaRules).find((b) => b.label.toUpperCase() === target) || null;
 }
 
-export function nextBandAbove(percent, scale) {
+export function nextBandAbove(percent, gpaRules) {
   const p = toNum(percent, null);
   if (p === null) return null;
-  const asc = getSortedBands(scale).reverse();
+  const asc = getSortedBands(gpaRules).reverse();
   for (const b of asc) {
-    if (b.min > p + 0.005) return b;
+    if (b.minPercent > p + 0.005) return b;
   }
   return null;
+}
+
+/**
+ * 计算单档位在指定轨道下的加权绩点
+ */
+export function computeWeightedPoint(band, track, gpaRules, customBonus = null) {
+  if (!band) return null;
+  const unweighted = toNum(band.unweightedGpa !== undefined ? band.unweightedGpa : band.gpa, null);
+  if (unweighted === null) return null;
+
+  const rules = adaptLegacyScale(gpaRules);
+  const mode = rules?.weightingMode || 'additive';
+  const noBonusOnFail = rules?.noBonusOnFail !== false;
+  const capWeightedGpa = Boolean(rules?.capWeightedGpa);
+  const maxGpa = toNum(rules?.maxGpa, null);
+  const gpaPrecision = toNum(rules?.gpaPrecision, 3);
+  const rounding = rules?.rounding || 'round';
+
+  let point;
+  if (mode === 'table') {
+    const tableVal = toNum(band.weightedByTrack?.[track], null);
+    point = tableVal !== null ? tableVal : unweighted;
+  } else {
+    if (noBonusOnFail && unweighted === 0) return 0;
+    const bonus = customBonus !== null && customBonus !== undefined
+      ? toNum(customBonus, 0)
+      : toNum(rules?.tracks?.[track]?.bonus, 0);
+    point = unweighted + bonus;
+  }
+
+  if (capWeightedGpa && maxGpa !== null) {
+    point = Math.min(point, maxGpa);
+  }
+  return roundWithMode(point, gpaPrecision, rounding);
+}
+
+function matchesExcludePatterns(course, rules) {
+  if (!course || !Array.isArray(rules?.excludePatterns) || rules.excludePatterns.length === 0) {
+    return false;
+  }
+  const haystack = `${course.name || ''} ${course.rawName || ''}`.trim();
+  if (!haystack) return false;
+  for (const pat of rules.excludePatterns) {
+    if (typeof pat !== 'string' || !pat.trim()) continue;
+    try {
+      const re = new RegExp(pat, 'i');
+      if (re.test(haystack)) return true;
+    } catch {
+      // 忽略无效正则，避免用户编辑出错导致崩溃
+    }
+  }
+  return false;
+}
+
+export function shouldExcludeCourse(course, gpaRules) {
+  const rules = adaptLegacyScale(gpaRules);
+  if (!course || !rules) return false;
+  if (matchesExcludePatterns(course, rules)) return true;
+  if (course.track && rules.tracks?.[course.track]?.includeInGpa === false) return true;
+  return false;
 }
 
 /**
@@ -69,6 +268,7 @@ export function normalizeCategories(rawCategories = [], overrideCategories = nul
     weight: toNum(c.weight, null),
     average: toNum(c.average, null),
     letter: c.letter || '',
+    taskCount: toNum(c.taskCount, null),
     isFinal: c.isFinal !== undefined ? Boolean(c.isFinal) : isFinalCategory(c.name),
     inferredWeight: false,
   }));
@@ -92,40 +292,107 @@ export function normalizeCategories(rawCategories = [], overrideCategories = nul
  * 计算单门课程当前状态（优先使用 ManageBac 直接算好的 Task Category Averages）
  */
 export function evaluateCourse(course, settings = {}, simulation = {}) {
-  const scale = settings.gradingScale;
+  const rules = adaptLegacyScale(settings);
+  const rulesStatus = isRulesConfigured(rules);
+  const rounding = rules?.rounding || 'round';
+  const precision = toNum(rules?.precision, 2);
+  const gpaPrecision = toNum(rules?.gpaPrecision, 3);
+
   const override = settings.courseOverrides?.[course.id] || {};
   const cats = normalizeCategories(course.categories, override.categories);
 
   const track = override.track || course.track || 'cncc';
-  const credits = toNum(override.credits, toNum(course.credits, 1)) || 1;
-  const defaultBonus = scale?.trackBonuses?.[track] ?? course.defaultBonus ?? 0;
-  const bonus = toNum(override.bonus, defaultBonus);
+  const trackCfg = rules?.tracks?.[track] || {};
+  const credits = toNum(override.credits, toNum(course.credits, toNum(trackCfg.defaultCredits, 1))) || 1;
+  const defaultBonus = toNum(trackCfg.bonus, toNum(course.defaultBonus, 0));
+  const customBonus = override.bonus !== undefined && override.bonus !== null && override.bonus !== ''
+    ? toNum(override.bonus, null)
+    : null;
+  const bonus = customBonus !== null ? customBonus : defaultBonus;
+
+  const excludedByPattern = matchesExcludePatterns(course, rules);
+  const trackIncludeInGpa = trackCfg.includeInGpa !== false;
   const includeInGpa = override.includeInGpa !== undefined
     ? Boolean(override.includeInGpa)
-    : (course.includeInGpa !== false);
-  const targetLabel = override.targetLabel || scale?.defaultTargetLabel || 'A+';
+    : (course.includeInGpa !== undefined
+      ? Boolean(course.includeInGpa) && !excludedByPattern
+      : !excludedByPattern && trackIncludeInGpa);
+  const targetLabel = override.targetLabel || rules?.defaultTargetLabel || 'A+';
 
-  // 应用分类模拟值（simulation.categoryOverrides: { [catId]: number }）
+  // 处理假设作业（simulation.hypotheticalTasks）
+  const hypotheticalTasks = Array.isArray(simulation.hypotheticalTasks)
+    ? simulation.hypotheticalTasks.filter((t) => t && toNum(t.score, null) !== null && toNum(t.maxScore, 0) > 0)
+    : [];
+  const hypByCat = new Map();
+  for (const t of hypotheticalTasks) {
+    const cid = t.categoryId;
+    if (!hypByCat.has(cid)) hypByCat.set(cid, []);
+    hypByCat.get(cid).push(t);
+  }
+
+  // 应用分类模拟值（simulation.categoryOverrides: { [catId]: number }）与假设作业融合
   const catSim = simulation.categoryOverrides || {};
   let earnedWeight = 0;
   let earnedPoints = 0;
+  let simEarnedWeight = 0;
+  let simEarnedPoints = 0;
   let totalWeight = 0;
+  let hasAnyHypOrOverride = false;
 
   const detailedCategories = cats.map((c) => {
     totalWeight += c.weight;
     const simVal = toNum(catSim[c.id], null);
+    const catHyp = hypByCat.get(c.id) || [];
+    const hypotheticalCount = catHyp.length;
+
+    let blendedAverage = null;
+    if (hypotheticalCount > 0) {
+      hasAnyHypOrOverride = true;
+      let hypWeightSum = 0;
+      let hypWeightedPts = 0;
+      for (const t of catHyp) {
+        const wRaw = toNum(t.weightInCategory, 1);
+        const w = wRaw !== null && wRaw > 0 ? wRaw : 1;
+        const pct = (toNum(t.score, 0) / toNum(t.maxScore, 100)) * 100;
+        hypWeightedPts += pct * w;
+        hypWeightSum += w;
+      }
+      if (c.hasScore) {
+        const baseWeight = toNum(c.taskCount, null) > 0 ? toNum(c.taskCount, null) : 3;
+        blendedAverage = roundWithMode((c.average * baseWeight + hypWeightedPts) / (baseWeight + hypWeightSum), precision, rounding);
+      } else {
+        blendedAverage = roundWithMode(hypWeightedPts / hypWeightSum, precision, rounding);
+      }
+    }
+
+    if (simVal !== null) {
+      hasAnyHypOrOverride = true;
+    }
+
+    const effectiveAverage = simVal !== null
+      ? simVal
+      : (blendedAverage !== null ? blendedAverage : c.average);
+
     if (c.hasScore) {
       earnedWeight += c.weight;
       earnedPoints += c.average * (c.weight / 100);
     }
+    if (effectiveAverage !== null) {
+      simEarnedWeight += c.weight;
+      simEarnedPoints += effectiveAverage * (c.weight / 100);
+    }
+
     return {
       ...c,
       simulatedAverage: simVal,
-      band: scoreToBand(c.average, scale),
+      hypotheticalCount,
+      effectiveAverage,
+      band: scoreToBand(effectiveAverage, rules),
     };
   });
 
-  const computedCurrent = earnedWeight > 0 ? roundTo((earnedPoints / earnedWeight) * 100, 2) : null;
+  const computedCurrent = earnedWeight > 0 ? roundWithMode((earnedPoints / earnedWeight) * 100, precision, rounding) : null;
+  const computedEffective = simEarnedWeight > 0 ? roundWithMode((simEarnedPoints / simEarnedWeight) * 100, precision, rounding) : null;
   const officialPercent = toNum(course.overallPercent, null);
   const currentPercent = computedCurrent !== null ? computedCurrent : officialPercent;
   const matchesOfficial = computedCurrent !== null && officialPercent !== null
@@ -136,7 +403,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const hasCategories = detailedCategories.length > 0 && totalWeight > 0;
   const effectiveWeightTotal = hasCategories ? totalWeight : 100;
   const remainingWeight = hasCategories
-    ? Math.max(0, roundTo(effectiveWeightTotal - earnedWeight, 2))
+    ? Math.max(0, roundWithMode(effectiveWeightTotal - earnedWeight, precision, rounding))
     : 20;
 
   // 选定作为反推目标的「期末考」分类
@@ -154,7 +421,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     ? ungradedCats.filter((c) => !finalCat || c.id !== finalCat.id)
     : [];
 
-  // 计算「除期末外」全部贡献：已出分 + 其他未出分按假设均分（默认为当前均分）
+  // 计算「除期末外」全部贡献：已出分（含模拟/假设作业）+ 其他未出分按假设均分（默认为当前均分）
   const defaultOtherAssume = toNum(simulation.otherAssumePercent, currentPercent ?? 90);
   let preFinalContribution = 0;
   let preFinalWeight = 0;
@@ -162,70 +429,87 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   if (hasCategories && finalCat && !finalCat.hasScore) {
     for (const c of detailedCategories) {
       if (c.id === finalCat.id) continue;
-      if (c.hasScore) {
-        const val = toNum(catSim[c.id], c.average);
-        preFinalContribution += val * (c.weight / 100);
+      if (c.effectiveAverage !== null) {
+        preFinalContribution += c.effectiveAverage * (c.weight / 100);
       } else {
-        const val = toNum(catSim[c.id], defaultOtherAssume);
-        preFinalContribution += val * (c.weight / 100);
+        preFinalContribution += defaultOtherAssume * (c.weight / 100);
       }
       preFinalWeight += c.weight;
     }
-    // 归一化到 (100 - finalWeight)
     const targetScale = effectiveWeightTotal > 0 ? 100 / effectiveWeightTotal : 1;
     preFinalContribution *= targetScale;
     preFinalWeight *= targetScale;
   } else {
     const fw = Math.min(99, Math.max(1, finalWeight || 20));
     preFinalWeight = 100 - fw;
-    preFinalContribution = (currentPercent ?? 0) * (preFinalWeight / 100);
+    const basePct = hasAnyHypOrOverride && computedEffective !== null ? computedEffective : (currentPercent ?? 0);
+    preFinalContribution = basePct * (preFinalWeight / 100);
   }
 
   const normalizedFinalWeight = hasCategories && effectiveWeightTotal > 0
-    ? roundTo(((finalCat && !finalCat.hasScore ? finalCat.weight : finalWeight) / effectiveWeightTotal) * 100, 2)
-    : roundTo(finalWeight || 20, 2);
+    ? roundWithMode(((finalCat && !finalCat.hasScore ? finalCat.weight : finalWeight) / effectiveWeightTotal) * 100, precision, rounding)
+    : roundWithMode(finalWeight || 20, precision, rounding);
 
-  // 预测最终总评（若用户在滑块里设定了 overrideFinalExamPercent）
+  // 预测最终总评（若用户在滑块里设定了 finalExamPercent）
   const simulatedFinal = toNum(simulation.finalExamPercent, null);
-  const effectivePercent = simulatedFinal !== null
-    ? roundTo(preFinalContribution + simulatedFinal * (normalizedFinalWeight / 100), 2)
-    : currentPercent;
+  let effectivePercent = currentPercent;
+  if (simulatedFinal !== null) {
+    effectivePercent = roundWithMode(preFinalContribution + simulatedFinal * (normalizedFinalWeight / 100), precision, rounding);
+  } else if (hasAnyHypOrOverride && computedEffective !== null) {
+    effectivePercent = computedEffective;
+  }
 
-  const currentBand = scoreToBand(currentPercent, scale);
-  const effectiveBand = scoreToBand(effectivePercent, scale);
-  const weightedPoint = effectiveBand.gpa !== null ? roundTo(effectiveBand.gpa + bonus, 3) : null;
+  const currentBand = scoreToBand(currentPercent, rules);
+  const effectiveBand = scoreToBand(effectivePercent, rules);
+  const unweightedPoint = effectiveBand.unweightedGpa !== null
+    ? roundWithMode(effectiveBand.unweightedGpa, gpaPrecision, rounding)
+    : null;
+  const weightedPoint = computeWeightedPoint(effectiveBand, track, rules, customBonus);
+  const effectiveBonus = weightedPoint !== null && unweightedPoint !== null
+    ? roundWithMode(weightedPoint - unweightedPoint, gpaPrecision, rounding)
+    : null;
 
   // 为所有等级计算「期末至少要考多少分」反推矩阵
-  const targetMatrix = getSortedBands(scale)
-    .filter((b) => b.min > 0)
+  const targetMatrix = getSortedBands(rules)
+    .filter((b) => b.minPercent > 0)
     .map((band) => {
       const req = solveRequiredFinal({
-        targetPercent: band.min,
+        targetPercent: band.minPercent,
         preFinalContribution,
         finalWeight: normalizedFinalWeight,
         currentPercent,
+        precision,
+        rounding,
       });
       return {
         label: band.label,
-        min: band.min,
-        gpa: band.gpa,
+        min: band.minPercent,
+        minPercent: band.minPercent,
+        gpa: band.unweightedGpa,
+        unweightedGpa: band.unweightedGpa,
+        weightedByTrack: band.weightedByTrack,
         color: band.color,
         ...req,
       };
     });
 
-  const targetBand = bandByLabel(targetLabel, scale) || getSortedBands(scale)[0];
+  const sortedBands = getSortedBands(rules);
+  const targetBand = bandByLabel(targetLabel, rules) || sortedBands[0] || null;
   const reqForTarget = targetBand
     ? solveRequiredFinal({
-      targetPercent: targetBand.min,
+      targetPercent: targetBand.minPercent,
       preFinalContribution,
       finalWeight: normalizedFinalWeight,
       currentPercent,
+      precision,
+      rounding,
     })
     : null;
 
-  const nextBand = nextBandAbove(currentPercent, scale);
-  const gapToNext = nextBand && currentPercent !== null ? roundTo(nextBand.min - currentPercent, 2) : null;
+  const nextBand = nextBandAbove(currentPercent, rules);
+  const gapToNext = nextBand && currentPercent !== null
+    ? roundWithMode(nextBand.minPercent - currentPercent, precision, rounding)
+    : null;
 
   return {
     course,
@@ -236,9 +520,9 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     targetLabel,
     categories: detailedCategories,
     hasCategories,
-    earnedWeight: roundTo(earnedWeight, 2),
+    earnedWeight: roundWithMode(earnedWeight, precision, rounding),
     remainingWeight,
-    totalWeight: roundTo(effectiveWeightTotal, 2),
+    totalWeight: roundWithMode(effectiveWeightTotal, precision, rounding),
     currentPercent,
     officialPercent,
     officialLetter: course.overallLetter || '',
@@ -247,13 +531,18 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     effectivePercent,
     effectiveBand,
     weightedPoint,
+    unweightedPoint,
+    effectiveBonus,
+    excludedByPattern,
+    rulesConfigured: rulesStatus.configured,
+    hypotheticalTasks,
     finalCategoryId: finalCat?.id || null,
     finalCategoryName: finalCat?.name || 'Final Exam',
     finalWeight: normalizedFinalWeight,
     otherUngradedCats,
-    defaultOtherAssume: roundTo(defaultOtherAssume, 2),
-    preFinalContribution: roundTo(preFinalContribution, 2),
-    preFinalWeight: roundTo(preFinalWeight, 2),
+    defaultOtherAssume: roundWithMode(defaultOtherAssume, precision, rounding),
+    preFinalContribution: roundWithMode(preFinalContribution, precision, rounding),
+    preFinalWeight: roundWithMode(preFinalWeight, precision, rounding),
     simulatedFinal,
     targetMatrix,
     targetBand,
@@ -263,7 +552,14 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   };
 }
 
-export function solveRequiredFinal({ targetPercent, preFinalContribution, finalWeight, currentPercent = null }) {
+export function solveRequiredFinal({
+  targetPercent,
+  preFinalContribution,
+  finalWeight,
+  currentPercent = null,
+  precision = 2,
+  rounding = 'round',
+}) {
   const t = toNum(targetPercent, null);
   const w = toNum(finalWeight, null);
   if (t === null || w === null || w <= 0 || w > 100) {
@@ -271,10 +567,10 @@ export function solveRequiredFinal({ targetPercent, preFinalContribution, finalW
   }
   const wf = w / 100;
   const raw = (t - preFinalContribution) / wf;
-  const requiredPercent = roundTo(raw, 2);
-  const projectedIfZero = roundTo(preFinalContribution, 2);
-  const projectedIfHundred = roundTo(preFinalContribution + 100 * wf, 2);
-  const delta = currentPercent !== null ? roundTo(raw - currentPercent, 2) : null;
+  const requiredPercent = roundWithMode(raw, precision, rounding);
+  const projectedIfZero = roundWithMode(preFinalContribution, precision, rounding);
+  const projectedIfHundred = roundWithMode(preFinalContribution + 100 * wf, precision, rounding);
+  const delta = currentPercent !== null ? roundWithMode(raw - currentPercent, precision, rounding) : null;
 
   let status = 'achievable';
   if (raw <= 0) status = 'secured';
@@ -285,7 +581,10 @@ export function solveRequiredFinal({ targetPercent, preFinalContribution, finalW
 }
 
 export function evaluatePortfolio(courses = [], settings = {}, simulations = {}) {
-  const scale = settings.gradingScale;
+  const rules = adaptLegacyScale(settings);
+  const rulesStatus = isRulesConfigured(rules);
+  const rounding = rules?.rounding || 'round';
+  const gpaPrecision = toNum(rules?.gpaPrecision, 3);
   const targetGpa = toNum(settings.targetGpa, 4.0);
   const results = courses.map((course) => evaluateCourse(course, settings, simulations[course.id] || {}));
 
@@ -294,28 +593,33 @@ export function evaluatePortfolio(courses = [], settings = {}, simulations = {})
   let totalCredits = 0;
 
   for (const r of results) {
-    if (!r.includeInGpa || r.effectiveBand.gpa === null) continue;
-    unweightedSum += r.effectiveBand.gpa * r.credits;
-    weightedSum += (r.weightedPoint ?? r.effectiveBand.gpa) * r.credits;
+    if (!r.includeInGpa || r.unweightedPoint === null) continue;
+    unweightedSum += r.unweightedPoint * r.credits;
+    weightedSum += (r.weightedPoint ?? r.unweightedPoint) * r.credits;
     totalCredits += r.credits;
   }
 
-  const unweightedGpa = totalCredits > 0 ? roundTo(unweightedSum / totalCredits, 3) : null;
-  const weightedGpa = totalCredits > 0 ? roundTo(weightedSum / totalCredits, 3) : null;
+  const unweightedGpa = totalCredits > 0 ? roundWithMode(unweightedSum / totalCredits, gpaPrecision, rounding) : null;
+  const weightedGpa = totalCredits > 0 ? roundWithMode(weightedSum / totalCredits, gpaPrecision, rounding) : null;
   const primaryGpa = settings.useWeightedGpa !== false ? weightedGpa : unweightedGpa;
-  const gpaGap = primaryGpa !== null && targetGpa !== null ? roundTo(targetGpa - primaryGpa, 3) : null;
+  const gpaGap = primaryGpa !== null && targetGpa !== null ? roundWithMode(targetGpa - primaryGpa, gpaPrecision, rounding) : null;
 
   // 找出最划算冲刺的科目（距上一档边界最近 & 理论可达）
   const opportunities = results
     .filter((r) => r.includeInGpa && r.nextBand && r.gapToNext !== null)
     .map((r) => {
       const req = solveRequiredFinal({
-        targetPercent: r.nextBand.min,
+        targetPercent: r.nextBand.minPercent,
         preFinalContribution: r.preFinalContribution,
         finalWeight: r.finalWeight,
         currentPercent: r.currentPercent,
+        precision: rules?.precision ?? 2,
+        rounding,
       });
-      const gain = totalCredits > 0 ? roundTo(((r.nextBand.gpa - (r.currentBand.gpa ?? 0)) * r.credits) / totalCredits, 3) : 0;
+      const currentPt = r.currentBand.unweightedGpa ?? 0;
+      const gain = totalCredits > 0
+        ? roundWithMode(((r.nextBand.unweightedGpa - currentPt) * r.credits) / totalCredits, gpaPrecision, rounding)
+        : 0;
       return {
         courseId: r.course.id,
         courseName: r.course.name,
@@ -341,5 +645,6 @@ export function evaluatePortfolio(courses = [], settings = {}, simulations = {})
     targetGpa,
     gpaGap,
     opportunities,
+    rulesStatus,
   };
 }

@@ -10,6 +10,24 @@ function showMsg(text) {
   el.classList.remove('hidden');
 }
 
+function formatSyncTime(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function modeLabel(mode) {
+  if (mode === 'background_tab') return '后台补全';
+  if (mode === 'current_page') return '实时页';
+  if (mode === 'fetch') return '快速抓取';
+  return '';
+}
+
 async function refresh() {
   const res = await send({ type: 'GET_POPUP_STATE' });
   const pill = document.getElementById('status-pill');
@@ -18,12 +36,31 @@ async function refresh() {
   pill.className = `pill ${online ? 'online' : 'offline'}`;
 
   const last = res?.local?.mbp_last_result || {};
+  const report = res?.local?.mbp_last_sync_report || last.syncReport || null;
+  const totalCourses = res?.health?.courseCount ?? report?.totalCourses ?? last.courseCount ?? 0;
+
   document.getElementById('gpa-w').textContent = last.weightedGpa != null ? Number(last.weightedGpa).toFixed(2) : '—';
   document.getElementById('gpa-u').textContent = last.unweightedGpa != null ? Number(last.unweightedGpa).toFixed(2) : '—';
-  document.getElementById('course-cnt').textContent = String(res?.health?.courseCount || last.courseCount || 0);
+  document.getElementById('course-cnt').textContent = String(totalCourses);
+
+  const metaEl = document.getElementById('sync-meta');
+  if (report) {
+    const catCnt = report.coursesWithCategories ?? 0;
+    const totCnt = report.totalCourses ?? totalCourses;
+    const taskCnt = report.totalTasks ?? last.taskCount ?? 0;
+    const parts = [`含分类均分 ${catCnt}/${totCnt} 科`, `${taskCnt} 个任务`];
+    const m = modeLabel(report.mode);
+    if (m) parts.push(m);
+    const t = formatSyncTime(report.syncedAt || res?.local?.mbp_last_sync_at);
+    if (t) parts.push(t);
+    metaEl.textContent = `上次同步：${parts.join(' · ')}`;
+    metaEl.classList.remove('hidden');
+  } else {
+    metaEl.classList.add('hidden');
+  }
 
   if (!online) {
-    showMsg('在终端运行 npm start 即可开启本地 Web 看板（http://127.0.0.1:4321）。');
+    showMsg('网页服务未启动（已显示本地缓存）。在终端运行 npm start 即可连接 http://127.0.0.1:4321。');
   }
 }
 
@@ -35,9 +72,10 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
   btn.disabled = false;
   btn.textContent = '一键同步全部课程';
   if (res.ok) {
-    showMsg(`同步完成：${res.courseCount || 0} 门课、${res.taskCount || 0} 个任务。`);
+    const catInfo = res.coursesWithCategories != null ? `（${res.coursesWithCategories} 门含分类均分）` : '';
+    showMsg(`同步完成：${res.courseCount || 0} 门课${catInfo}、${res.taskCount || 0} 个任务。`);
   } else if (res.reason === 'server_offline') {
-    showMsg('已抓到数据！启动 npm start 后再点一次即可推送进网页数据库。');
+    showMsg('已抓到数据并缓存在本地！启动 npm start 后再点一次即可推送进网页数据库。');
   } else {
     showMsg(res.hint || '请先打开并登录 bnds.managebac.cn');
   }
@@ -46,6 +84,10 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
 
 document.getElementById('btn-open').addEventListener('click', () => {
   chrome.tabs.create({ url: WEB_URL });
+});
+
+document.getElementById('btn-gpa').addEventListener('click', () => {
+  chrome.tabs.create({ url: `${WEB_URL}/#gpa-rules` });
 });
 
 refresh();

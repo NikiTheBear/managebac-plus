@@ -4,6 +4,12 @@
  */
 import { roundTo, toNum } from './grading.js';
 
+export function isNotAssessed(task) {
+  if (!task) return false;
+  if (task.status === 'not_assessed') return true;
+  return /not\s+assessed/i.test(String(task.statusText || '').trim());
+}
+
 function taskPct(t) {
   const s = toNum(t?.score, null);
   const m = toNum(t?.maxScore, 100);
@@ -121,13 +127,59 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
         read: false,
       });
     }
+
+    const oldComment = String(old.teacherComment || '').trim();
+    const newComment = String(t.teacherComment || '').trim();
+    if (newComment && newComment !== oldComment) {
+      events.push({
+        id: `task_comment:${t.id}:${newComment.slice(0, 32)}`,
+        type: 'new_comment',
+        severity: 'info',
+        title: oldComment ? `评语更新：${t.title}` : `新评语：${t.title}`,
+        detail: `${t.courseName ? `${t.courseName} · ` : ''}${newComment.slice(0, 80)}`,
+        courseId: t.courseId,
+        taskId: t.id,
+        url: t.url || '',
+        createdAt: nowIso,
+        read: false,
+      });
+    }
+
+    const oldStatus = String(old.status || '').trim();
+    const newStatus = String(t.status || '').trim();
+    const oldStatusText = String(old.statusText || '').trim();
+    const newStatusText = String(t.statusText || '').trim();
+    const statusChanged = oldStatus !== newStatus && (oldStatus || newStatus);
+    const statusTextChanged = Boolean(oldStatusText && newStatusText && oldStatusText.toLowerCase() !== newStatusText.toLowerCase())
+      || isNotAssessed(old) !== isNotAssessed(t);
+
+    if (statusChanged || statusTextChanged) {
+      const oldLabel = oldStatusText || oldStatus || '未知';
+      const newLabel = newStatusText || newStatus || '未知';
+      const severity = newStatus === 'missing'
+        ? 'warning'
+        : (newStatus === 'graded' || newStatus === 'submitted' ? 'positive' : 'info');
+      events.push({
+        id: `task_status:${t.id}:${oldStatus || oldStatusText}_${newStatus || newStatusText}`,
+        type: 'task_status_changed',
+        severity,
+        title: `状态变更：${t.title}`,
+        detail: `${t.courseName ? `${t.courseName} · ` : ''}${oldLabel} → ${newLabel}`,
+        courseId: t.courseId,
+        taskId: t.id,
+        url: t.url || '',
+        createdAt: nowIso,
+        read: false,
+      });
+    }
   }
 
   return events;
 }
 
 export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {
-  if (localDoneMap[task.id] || task.status === 'submitted' || task.status === 'graded') return 'done';
+  if (!task) return 'later';
+  if (localDoneMap[task.id] || task.status === 'submitted' || task.status === 'graded' || isNotAssessed(task)) return 'done';
   if (!task.dueDate) return 'later';
   const diffH = (new Date(task.dueDate).getTime() - now.getTime()) / 3600000;
   if (!Number.isFinite(diffH)) return 'later';
