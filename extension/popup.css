@@ -39,6 +39,21 @@ body {
   font-size: 11.5px; line-height: 1.45; padding: 8px 10px;
   border-radius: 8px; background: #f1f5f9; color: #334155;
 }
+.auto-sync-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; border-radius: 9px;
+  background: #fff; border: 1px solid #e2e8f0;
+  font-size: 12px; color: #334155;
+}
+.auto-sync-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  cursor: pointer; font-weight: 500;
+}
+.auto-sync-row select {
+  border: 1px solid #cbd5e1; border-radius: 7px;
+  padding: 3px 6px; font-size: 11.5px;
+  background: #f8fafc; color: #0f172a;
+}
 .hidden { display: none; }
 .actions { display: flex; flex-direction: column; gap: 7px; }
 .btn {

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, getProfileById } from '../profiles/index.js';
 import { diffSnapshots } from '../shared/diff.js';
-import { evaluatePortfolio, toNum } from '../shared/grading.js';
+import { evaluatePortfolio, isRulesConfigured, toNum } from '../shared/grading.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
@@ -178,6 +178,7 @@ function createDefaultDb() {
       useWeightedGpa: true,
       targetGpa: 4.3,
       gpaRules: getDefaultGpaRules(profile),
+      gpaRulesCompleted: false,
       bellSchedule: deepClone(profile.bellSchedule),
       attendanceWarningThreshold: 92,
       courseOverrides: {},
@@ -230,6 +231,7 @@ export class LocalStore {
           }
         }
         delete mergedSettings.gradingScale;
+        mergedSettings.gpaRulesCompleted = Boolean(rawSettings.gpaRulesCompleted);
 
         const nextDb = {
           ...base,
@@ -303,6 +305,7 @@ export class LocalStore {
   setGpaRules(rules) {
     const normalized = normalizeGpaRules(rules, this.db.settings.gpaRules);
     this.db.settings.gpaRules = normalized;
+    this.db.settings.gpaRulesCompleted = Boolean(isRulesConfigured(normalized).configured);
     this.recalculateLatestSnapshot();
     this.save();
     return normalized;

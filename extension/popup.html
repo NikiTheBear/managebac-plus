@@ -37,6 +37,19 @@
     <div id="sync-meta" class="sync-meta hidden"></div>
     <div id="msg" class="msg hidden"></div>
 
+    <div class="auto-sync-row">
+      <label class="auto-sync-toggle">
+        <input type="checkbox" id="auto-sync-enabled" checked />
+        <span>自动同步全部课程</span>
+      </label>
+      <select id="auto-sync-interval" aria-label="自动同步间隔">
+        <option value="10">10 分钟</option>
+        <option value="15" selected>15 分钟</option>
+        <option value="30">30 分钟</option>
+        <option value="60">60 分钟</option>
+      </select>
+    </div>
+
     <div class="actions">
       <button id="btn-sync" class="btn btn-primary">一键同步全部课程</button>
       <button id="btn-open" class="btn">打开 Web 工作台</button>

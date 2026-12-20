@@ -1011,10 +1011,10 @@ function collectCurrentPage() {
 let isSyncing = false;
 
 /** 一键全量抓取全部课程的 /core_tasks（含 turbo-frame / 内嵌 JSON / 后台标签页补全）并推送到本地网页 */
-async function syncFullAccount() {
+async function syncFullAccount({ silent = false } = {}) {
   if (isSyncing) return { ok: false, reason: 'already_syncing' };
   isSyncing = true;
-  updatePillState('同步中...');
+  updatePillState(silent ? '自动同步...' : '同步中...');
   try {
     const origin = location.origin;
     const base = collectCurrentPage();
@@ -1190,7 +1190,7 @@ async function syncFullAccount() {
     }
 
     const finalPayload = buildPayload(finalMode);
-    finalRes = await sendBg({ type: 'PUSH_SYNC', payload: finalPayload, silent: false });
+    finalRes = await sendBg({ type: 'PUSH_SYNC', payload: finalPayload, silent: Boolean(silent) });
     const withCat = finalPayload.syncReport.coursesWithCategories;
     updatePillState(finalRes.ok ? `已同步 ${courses.length} 科 (${withCat} 含分类)` : '已暂存本地', true);
     return {
@@ -1362,7 +1362,7 @@ function mountPill() {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type === 'RUN_FULL_SYNC') {
-    syncFullAccount().then(sendResponse);
+    syncFullAccount({ silent: Boolean(msg.silent) }).then(sendResponse);
     return true;
   }
   if (msg?.type === 'RUN_DIAGNOSTIC') {
@@ -1408,10 +1408,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-// 非后台补全标签页时：挂载极简胶囊、监听 SPA/Turbo 导航并自动增量同步
+// 非后台补全标签页时：挂载极简胶囊、检查是否需要自动全量同步、监听 SPA/Turbo 导航
 if (!isBgSweepTab()) {
   mountPill();
-  setTimeout(() => startNavWatchWindow(), 700);
+  setTimeout(async () => {
+    try {
+      const check = await sendBg({ type: 'SHOULD_AUTO_SYNC' });
+      if (check?.shouldSync) {
+        await syncFullAccount({ silent: true });
+        return;
+      }
+    } catch { /* fallback to lightweight incremental sync */ }
+    startNavWatchWindow();
+  }, 1500);
 
   setInterval(() => {
     if (isBgSweepTab()) return;

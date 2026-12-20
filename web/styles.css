@@ -127,7 +127,7 @@ code {
   gap: 20px;
 }
 
-.brand { display: flex; align-items: center; gap: 11px; padding: 0 6px; }
+.brand { display: flex; align-items: center; gap: 11px; padding: 0 6px; cursor: pointer; user-select: none; }
 .brand-mark {
   width: 34px; height: 34px; border-radius: 10px;
   background: linear-gradient(135deg, #0f172a, #0d9488);

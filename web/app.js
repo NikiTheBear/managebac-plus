@@ -260,6 +260,10 @@ function connectSse() {
   }
 }
 
+function isGpaSetupCompleted(settings) {
+  return Boolean(settings?.gpaRulesCompleted && isRulesConfigured(settings?.gpaRules).configured);
+}
+
 /* ==================== 壳层与横幅 ==================== */
 function renderBanners() {
   if (!appState) return;
@@ -286,13 +290,21 @@ function renderBanners() {
   }
 
   const rulesStatus = isRulesConfigured(settings.gpaRules);
+  const setupCompleted = isGpaSetupCompleted(settings);
   const rulesDot = document.getElementById('nav-rules-dot');
-  if (rulesDot) rulesDot.classList.toggle('hidden', rulesStatus.configured && !ui.rulesDirty);
+  if (rulesDot) rulesDot.classList.toggle('hidden', setupCompleted && !ui.rulesDirty);
 
   if (!rulesStatus.configured && ui.tab !== 'gpa-rules') {
     rulesBanner.classList.remove('hidden');
     rulesBanner.innerHTML = `
       <span>当前 GPA 规则尚未填写完整（缺少 <strong>${rulesStatus.missingCount}</strong> 项边界或绩点）。百分比均分与期末分数反推仍可正常使用；补全规则后立即解锁 GPA 计算。</span>
+      <button class="btn btn-xs btn-primary" id="banner-go-rules" type="button">去配置 GPA 规则</button>
+    `;
+    rulesBanner.querySelector('#banner-go-rules')?.addEventListener('click', () => goTab('gpa-rules'));
+  } else if (!setupCompleted && ui.tab !== 'gpa-rules') {
+    rulesBanner.classList.remove('hidden');
+    rulesBanner.innerHTML = `
+      <span>首次使用请确认一次你的学校 GPA 规则，点击「保存并完成配置」后配置入口会自动隐藏（双击左上角 <code>M+</code> 或按 <code>⌘⇧G</code> 可随时唤出）。</span>
       <button class="btn btn-xs btn-primary" id="banner-go-rules" type="button">去配置 GPA 规则</button>
     `;
     rulesBanner.querySelector('#banner-go-rules')?.addEventListener('click', () => goTab('gpa-rules'));
@@ -319,6 +331,10 @@ function renderShell() {
   const { settings, dataset, events } = appState;
   document.documentElement.dataset.theme = settings.theme || 'light';
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
+  const navRulesBtn = document.getElementById('nav-gpa-rules');
+  if (navRulesBtn) {
+    navRulesBtn.classList.toggle('hidden', isGpaSetupCompleted(settings) && ui.tab !== 'gpa-rules');
+  }
 
   const [title, sub] = TAB_META[ui.tab] || TAB_META.gpa;
   document.getElementById('page-title').textContent = title;
@@ -489,7 +505,7 @@ function renderGpaTab(el) {
           <div class="kpi-v sm">${portfolio.results.length} 门课程</div>
           <div class="kpi-sub" style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
             <span>${checkedCount > 0 ? (mismatchCount === 0 ? `✓ ${matchedCount}/${checkedCount} 与 MB 一致` : `${mismatchCount} 门存在权重误差`) : '等待官方总评对照'}</span>
-            <button class="btn btn-xs" id="kpi-edit-rules" type="button">编辑 GPA 规则</button>
+            ${isGpaSetupCompleted(settings) ? '' : '<button class="btn btn-xs" id="kpi-edit-rules" type="button">编辑 GPA 规则</button>'}
           </div>
         </div>
       </div>
@@ -1704,7 +1720,7 @@ function renderGpaRulesTab(el) {
         </div>
         <div class="row">
           <button class="btn btn-sm" id="btn-discard-rules" type="button">还原未保存更改</button>
-          <button class="btn btn-sm btn-accent" id="btn-save-rules" type="button">保存 GPA 规则</button>
+          <button class="btn btn-sm btn-accent" id="btn-save-rules" type="button">${isGpaSetupCompleted(appState.settings) ? '保存并返回' : '保存并完成配置'}</button>
         </div>
       </div>
     </div>
@@ -1876,8 +1892,14 @@ function renderGpaRulesTab(el) {
       await api('/api/settings', { method: 'PATCH', body: settingsPatch });
     }
     ui.rulesDirty = false;
+    const savedConfigured = isRulesConfigured(res.gpaRules || ui.rulesDraft).configured;
     await loadState({ forceResetDraft: true, silent: true });
-    toast('已保存 GPA 规则并重新计算全科与最新快照');
+    if (savedConfigured) {
+      toast('GPA 规则已保存并收起（双击左上角 M+ 或按 ⌘⇧G 可随时再次打开）');
+      goTab('gpa');
+    } else {
+      toast('已保存空白/未完成草稿，请补全边界与绩点后再完成配置');
+    }
   });
 
   updateRulesSandboxDom();
@@ -2061,8 +2083,15 @@ function renderScheduleTab(el) {
           }).join('')}
         </div>
       </div>
+
+      <div style="text-align:center;padding:6px 0 2px;font-size:11.5px;color:var(--muted);">
+        <button class="btn-ghost btn-sm" id="btn-reopen-rules" type="button" style="border:none;color:var(--muted);text-decoration:underline;">重新配置 GPA 规则</button>
+        <span style="margin-left:8px;">双击左上角 M+ 或按 ⌘⇧G 也可随时唤出</span>
+      </div>
     </div>
   `;
+
+  el.querySelector('#btn-reopen-rules')?.addEventListener('click', () => goTab('gpa-rules'));
 
   el.querySelector('#btn-save-bell')?.addEventListener('click', () => {
     const next = bell.map((b) => ({ ...b }));
@@ -2115,6 +2144,17 @@ document.getElementById('btn-theme')?.addEventListener('click', () => {
   const cur = appState?.settings?.theme || 'light';
   const next = cur === 'dark' ? 'light' : 'dark';
   patchSettings({ theme: next });
+});
+document.getElementById('brand-trigger')?.addEventListener('dblclick', () => {
+  goTab('gpa-rules');
+  toast('已通过隐藏入口打开 GPA 规则配置');
+});
+window.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
+    e.preventDefault();
+    goTab('gpa-rules');
+    toast('已通过快捷键打开 GPA 规则配置');
+  }
 });
 window.addEventListener('hashchange', () => {
   const h = normalizeTab((location.hash || '#gpa').replace('#', ''));

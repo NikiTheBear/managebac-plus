@@ -59,10 +59,28 @@ async function refresh() {
     metaEl.classList.add('hidden');
   }
 
+  if (res?.autoSync) {
+    const chk = document.getElementById('auto-sync-enabled');
+    const sel = document.getElementById('auto-sync-interval');
+    if (chk) chk.checked = res.autoSync.enabled !== false;
+    if (sel) sel.value = String(res.autoSync.intervalMinutes || 15);
+  }
+
   if (!online) {
     showMsg('网页服务未启动（已显示本地缓存）。在终端运行 npm start 即可连接 http://127.0.0.1:4321。');
   }
 }
+
+document.getElementById('auto-sync-enabled')?.addEventListener('change', async (e) => {
+  await send({ type: 'SET_AUTO_SYNC', enabled: e.target.checked });
+  showMsg(e.target.checked ? '已开启自动同步（打开 MB 或定时静默同步）' : '已暂停自动同步');
+});
+
+document.getElementById('auto-sync-interval')?.addEventListener('change', async (e) => {
+  const mins = Number(e.target.value) || 15;
+  await send({ type: 'SET_AUTO_SYNC', intervalMinutes: mins });
+  showMsg(`自动同步周期已设为每 ${mins} 分钟`);
+});
 
 document.getElementById('btn-sync').addEventListener('click', async (e) => {
   const btn = e.currentTarget;

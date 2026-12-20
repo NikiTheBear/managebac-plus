@@ -287,6 +287,9 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
     assert.equal(h.version, '0.3.0');
     assert.equal(h.source, 'empty');
 
+    const initSt = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(initSt.settings.gpaRulesCompleted, false);
+
     const putBlank = await (await fetch(`${base}/api/gpa-rules`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -295,12 +298,16 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
     assert.equal(putBlank.ok, true);
     const rulesNow = await (await fetch(`${base}/api/gpa-rules`)).json();
     assert.equal(rulesNow.gpaRules.bands[0].minPercent, null);
+    const afterBlankSt = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(afterBlankSt.settings.gpaRulesCompleted, false);
 
     await fetch(`${base}/api/gpa-rules`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(GPA_RULE_TEMPLATES.bnds_ref_43),
     });
+    const afterValidSt = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(afterValidSt.settings.gpaRulesCompleted, true);
 
     await fetch(`${base}/api/sample`, { method: 'POST' });
     const payload = {

@@ -11,9 +11,42 @@ const WEB_API = 'http://127.0.0.1:4321';
 const MAX_SWEEP_COURSES = 12;
 const SWEEP_TIMEOUT_MS = 5000;
 const SWEEP_POLL_INTERVAL_MS = 350;
+const AUTO_SYNC_ALARM = 'mbp_auto_sync';
+const DEFAULT_AUTO_SYNC_INTERVAL = 15;
+const IN_FLIGHT_LOCK_MS = 120000;
 
 let bgSweepInProgress = false;
 let bgSweepTabId = null;
+
+function clampIntervalMinutes(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_AUTO_SYNC_INTERVAL;
+  return Math.max(5, Math.min(120, Math.round(n)));
+}
+
+async function getAutoSyncConfig() {
+  const data = await chrome.storage.local.get([
+    'mbp_auto_sync_enabled',
+    'mbp_auto_sync_interval',
+    'mbp_last_full_sync_at',
+    'mbp_last_full_sync_started_at',
+  ]);
+  return {
+    enabled: data.mbp_auto_sync_enabled !== false,
+    intervalMinutes: clampIntervalMinutes(data.mbp_auto_sync_interval),
+    lastFullSyncAt: data.mbp_last_full_sync_at || null,
+    lastFullSyncStartedAt: Number(data.mbp_last_full_sync_started_at) || 0,
+  };
+}
+
+async function ensureAutoSyncAlarm() {
+  if (!chrome.alarms?.create) return;
+  const cfg = await getAutoSyncConfig();
+  await chrome.alarms.clear(AUTO_SYNC_ALARM);
+  if (cfg.enabled) {
+    chrome.alarms.create(AUTO_SYNC_ALARM, { periodInMinutes: cfg.intervalMinutes });
+  }
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -51,12 +84,16 @@ async function checkServerHealth() {
 }
 
 async function pushSync(payload, silent = false) {
+  const nowIso = new Date().toISOString();
   const storagePatch = {
     mbp_last_payload: payload,
-    mbp_last_sync_at: new Date().toISOString(),
+    mbp_last_sync_at: nowIso,
   };
   if (payload?.syncReport) {
     storagePatch.mbp_last_sync_report = payload.syncReport;
+    if (payload.syncReport.mode === 'fetch' || payload.syncReport.mode === 'background_tab') {
+      storagePatch.mbp_last_full_sync_at = nowIso;
+    }
   }
   await chrome.storage.local.set(storagePatch);
 
@@ -90,7 +127,7 @@ async function pushSync(payload, silent = false) {
   }
 }
 
-async function triggerActiveSync() {
+async function triggerActiveSync(silent = false) {
   const tabs = await chrome.tabs.query({ url: 'https://*.managebac.cn/*' });
   const visibleTabs = tabs.filter((t) => t.id !== bgSweepTabId);
   if (visibleTabs.length === 0) {
@@ -98,7 +135,7 @@ async function triggerActiveSync() {
   }
   const target = visibleTabs.find((t) => t.active) || visibleTabs[0];
   try {
-    return await chrome.tabs.sendMessage(target.id, { type: 'RUN_FULL_SYNC' });
+    return await chrome.tabs.sendMessage(target.id, { type: 'RUN_FULL_SYNC', silent: Boolean(silent) });
   } catch {
     return { ok: false, reason: 'reload_mb_tab', hint: '请先刷新一下 ManageBac 标签页再同步' };
   }
@@ -210,6 +247,23 @@ async function sweepCoursesInBgTab(rawCourses) {
   }
 }
 
+chrome.runtime.onInstalled?.addListener(() => { ensureAutoSyncAlarm().catch(() => {}); });
+chrome.runtime.onStartup?.addListener(() => { ensureAutoSyncAlarm().catch(() => {}); });
+ensureAutoSyncAlarm().catch(() => {});
+
+chrome.alarms?.onAlarm?.addListener(async (alarm) => {
+  if (alarm?.name !== AUTO_SYNC_ALARM) return;
+  if (bgSweepInProgress) return;
+  const cfg = await getAutoSyncConfig();
+  if (!cfg.enabled) return;
+  const lastMs = cfg.lastFullSyncAt ? new Date(cfg.lastFullSyncAt).getTime() : 0;
+  const cooldownMs = Math.max(60000, cfg.intervalMinutes * 60000 - 30000);
+  if (lastMs && Date.now() - lastMs < cooldownMs) return;
+  if (cfg.lastFullSyncStartedAt && Date.now() - cfg.lastFullSyncStartedAt < IN_FLIGHT_LOCK_MS) return;
+  await chrome.storage.local.set({ mbp_last_full_sync_started_at: Date.now() });
+  await triggerActiveSync(true);
+});
+
 chrome.notifications.onClicked.addListener(() => {
   chrome.tabs.create({ url: WEB_API });
 });
@@ -238,14 +292,59 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       case 'TRIGGER_SYNC':
-        sendResponse(await triggerActiveSync());
+        sendResponse(await triggerActiveSync(Boolean(msg.silent)));
         return;
+      case 'SHOULD_AUTO_SYNC': {
+        if (bgSweepInProgress) {
+          sendResponse({ ok: true, shouldSync: false });
+          return;
+        }
+        const cfg = await getAutoSyncConfig();
+        if (!cfg.enabled) {
+          sendResponse({ ok: true, shouldSync: false, intervalMinutes: cfg.intervalMinutes });
+          return;
+        }
+        const lastMs = cfg.lastFullSyncAt ? new Date(cfg.lastFullSyncAt).getTime() : 0;
+        const cooledDown = !lastMs || (Date.now() - lastMs >= cfg.intervalMinutes * 60000);
+        const notInFlight = !cfg.lastFullSyncStartedAt || (Date.now() - cfg.lastFullSyncStartedAt > IN_FLIGHT_LOCK_MS);
+        if (cooledDown && notInFlight) {
+          await chrome.storage.local.set({ mbp_last_full_sync_started_at: Date.now() });
+          sendResponse({ ok: true, shouldSync: true, intervalMinutes: cfg.intervalMinutes });
+          return;
+        }
+        sendResponse({ ok: true, shouldSync: false, intervalMinutes: cfg.intervalMinutes });
+        return;
+      }
+      case 'SET_AUTO_SYNC': {
+        const patch = {};
+        if (msg.enabled !== undefined) patch.mbp_auto_sync_enabled = Boolean(msg.enabled);
+        if (msg.intervalMinutes !== undefined) patch.mbp_auto_sync_interval = clampIntervalMinutes(msg.intervalMinutes);
+        await chrome.storage.local.set(patch);
+        await ensureAutoSyncAlarm();
+        const cfg = await getAutoSyncConfig();
+        sendResponse({
+          ok: true,
+          enabled: cfg.enabled,
+          intervalMinutes: cfg.intervalMinutes,
+          lastFullSyncAt: cfg.lastFullSyncAt,
+        });
+        return;
+      }
       case 'GET_POPUP_STATE': {
-        const [health, local] = await Promise.all([
+        const [health, local, cfg] = await Promise.all([
           checkServerHealth(),
           chrome.storage.local.get(['mbp_last_result', 'mbp_last_sync_report', 'mbp_last_sync_at']),
+          getAutoSyncConfig(),
         ]);
-        sendResponse({ health, local });
+        sendResponse({
+          health,
+          local,
+          autoSync: {
+            enabled: cfg.enabled,
+            intervalMinutes: cfg.intervalMinutes,
+            lastFullSyncAt: cfg.lastFullSyncAt,
+          },
+        });
         return;
       }
       default:
