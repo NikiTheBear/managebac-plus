@@ -596,6 +596,11 @@ function healDbInPlace(db, now = new Date()) {
     db.settings = {};
     changed = true;
   }
+  const normalizedHomeRecentHours = normalizeHomeRecentHours(db.settings.homeRecentHours, 24);
+  if (db.settings.homeRecentHours !== normalizedHomeRecentHours) {
+    db.settings.homeRecentHours = normalizedHomeRecentHours;
+    changed = true;
+  }
 
   const courseRes = healCoursesAndExcludePatterns(db);
   if (courseRes.changed) changed = true;
@@ -691,6 +696,15 @@ function nullableNum(value) {
 function normalizeColor(value, fallback = '#64748b') {
   const s = String(value ?? '').trim();
   return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
+}
+
+function normalizeHomeRecentHours(val, fallback = 24) {
+  if (val === null || val === undefined || typeof val === 'boolean') return fallback;
+  const trimmed = String(val).trim();
+  if (trimmed === '') return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(720, Math.max(1, Math.round(n)));
 }
 
 function getDefaultGpaRules(profile) {
@@ -850,6 +864,7 @@ function createDefaultDb() {
       gpaRulesCompleted: false,
       bellSchedule: deepClone(profile.bellSchedule),
       attendanceWarningThreshold: 92,
+      homeRecentHours: 24,
       courseOverrides: {},
       localDone: {},
     },
@@ -889,6 +904,9 @@ export class LocalStore {
         const mergedSettings = { ...base.settings, ...rawSettings };
 
         let migrated = false;
+        if (!Object.prototype.hasOwnProperty.call(rawSettings, 'homeRecentHours')) {
+          migrated = true;
+        }
         if (!rawSettings.gpaRules && rawSettings.gradingScale) {
           mergedSettings.gpaRules = migrateLegacyScaleToGpaRules(rawSettings.gradingScale, base.settings.gpaRules);
           migrated = true;
@@ -1230,6 +1248,12 @@ export class LocalStore {
     }
     if (patch.localDone) {
       next.localDone = { ...cur.localDone, ...patch.localDone };
+    }
+    if (patch.homeRecentHours !== undefined) {
+      next.homeRecentHours = normalizeHomeRecentHours(
+        patch.homeRecentHours,
+        normalizeHomeRecentHours(cur.homeRecentHours, 24),
+      );
     }
     if (patch.gpaRules) {
       next.gpaRules = normalizeGpaRules(patch.gpaRules, cur.gpaRules);

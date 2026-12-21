@@ -21,6 +21,7 @@ let sseSource = null;
 
 // TAB_META must stay declared BEFORE ui (avoids TDZ via normalizeTab)
 const TAB_META = {
+  home: ['首页', '总绩点、各科 GPA 统计图与自定义小时窗口最新消息'],
   gpa: ['GPA 与算分', '全科成绩一目了然、期末总分模拟与单科深度反推'],
   tasks: ['作业与 DDL', '自解释任务卡片、14 天压力热力条与月历管理'],
   schedule: ['智能课表', '今日与明日轮换雷达、周课表视图与一键导入/排课'],
@@ -29,7 +30,9 @@ const TAB_META = {
 };
 
 const ui = {
-  tab: normalizeTab((location.hash || '#gpa').replace('#', '')),
+  tab: normalizeTab((location.hash || '#home').replace('#', '')),
+  homeMsgFilter: 'all',
+  homeChartSort: 'gpa',
   selectedCourseId: null,
   customTargetPct: {},
   nonGpaExpanded: true,
@@ -338,11 +341,83 @@ function deepClone(v) {
   return JSON.parse(JSON.stringify(v));
 }
 
+function chartCourseLabel(name = '') {
+  let clean = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return '课程';
+  clean = clean.replace(/^HS\s+/i, '').trim();
+  const isAp = /^AP\s+/i.test(clean);
+  const isPreAp = /^Pre[-\s]?AP\s+/i.test(clean);
+  const apPrefix = isAp ? 'AP ' : (isPreAp ? 'PreAP ' : '');
+  const body = clean.replace(/^(?:AP|Pre[-\s]?AP)\s+/i, '').trim();
+
+  if (/^visual\s+arts?\b/i.test(body)) {
+    const gr = body.match(/\b(\d{1,2})\b/);
+    return gr ? `Art ${gr[1]}` : 'Art';
+  }
+  if (/^computer\s*science\s*a\b/i.test(body) || /^csa\b/i.test(body)) return `${apPrefix}CSA`;
+  if (/^computer\s*science\s*principles?\b/i.test(body) || /^csp\b/i.test(body)) return `${apPrefix}CSP`;
+  if (/^chem(?:istry)?\b/i.test(body)) return `${apPrefix}Chem`;
+  if (/^phys(?:ics)?\b/i.test(body)) return `${apPrefix}Phys`;
+  if (/^calc(?:ulus)?\b/i.test(body)) return `${apPrefix}Calc`;
+  if (/^eng(?:lish)?\b/i.test(body)) return `${apPrefix}Eng`;
+  if (/^chinese\b/i.test(body)) return `${apPrefix}Chinese`;
+  if (/^geography\b/i.test(body)) return `${apPrefix}Geography`;
+  if (/^bio(?:logy)?\b/i.test(body)) return `${apPrefix}Bio`;
+  if (/^stat(?:istics)?\b/i.test(body)) return `${apPrefix}Stats`;
+  if (/^econ(?:omics)?\b/i.test(body)) return `${apPrefix}Econ`;
+  if (/^psych(?:ology)?\b/i.test(body)) return `${apPrefix}Psych`;
+  if (/^pre[-\s]?calc(?:ulus)?\b/i.test(body)) return 'PreCalc';
+
+  const stripped = clean.replace(/\s+(?:G?\d{1,2}|I{1,3})$/i, '').trim();
+  return shortCourseName(stripped || clean, 9);
+}
+
+function formatRelativeAgo(iso, nowMs = Date.now()) {
+  if (!iso) return '';
+  const ts = new Date(iso).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const diffMs = Math.max(0, nowMs - ts);
+  if (diffMs < 60000) return '刚刚';
+  if (diffMs < 3600000) return `${Math.floor(diffMs / 60000)} 分钟前`;
+  if (diffMs < 86400000) return `${Math.floor(diffMs / 3600000)} 小时前`;
+  return `${Math.floor(diffMs / 86400000)} 天前`;
+}
+
+function describeEventMeta(ev) {
+  switch (ev?.type) {
+    case 'new_grade':
+      return { label: '🎉 新出分', cls: 'pill-positive', isGrade: true };
+    case 'course_overall_changed':
+      return { label: '📈 总评变动', cls: ev.severity === 'positive' ? 'pill-positive' : 'pill-warn', isGrade: true };
+    case 'category_graded':
+      return { label: '🏷 板块出分', cls: 'pill-positive', isGrade: true };
+    case 'grade_changed':
+      return { label: '✏️ 成绩调整', cls: ev.severity === 'positive' ? 'pill-positive' : 'pill-warn', isGrade: true };
+    case 'new_comment':
+      return { label: '💬 老师评语', cls: 'pill-info', isGrade: true };
+    case 'new_task':
+      return { label: '📌 新作业', cls: 'pill-violet', isGrade: false };
+    case 'due_changed':
+      return { label: '⏰ DDL 改期', cls: 'pill-warn', isGrade: false };
+    case 'task_status_changed':
+      return { label: '✅ 状态更新', cls: 'pill-accent', isGrade: false };
+    default: {
+      const isGrade = isHighSignalGradeEvent(ev);
+      return {
+        label: isGrade ? '📊 成绩动态' : '🔔 课程更新',
+        cls: isGrade ? 'pill-positive' : 'pill-accent',
+        isGrade,
+      };
+    }
+  }
+}
+
 function normalizeTab(raw) {
   if (raw in TAB_META) return raw;
-  if (raw === 'overview' || raw === 'courses') return 'gpa';
+  if (raw === '' || raw === 'overview') return 'home';
+  if (raw === 'courses') return 'gpa';
   if (raw === 'profiles') return 'schedule';
-  return 'gpa';
+  return 'home';
 }
 
 function nullableInputNum(raw) {
@@ -649,7 +724,7 @@ function renderShell() {
     navRulesBtn.classList.toggle('hidden', isGpaSetupCompleted(settings) && ui.tab !== 'gpa-rules');
   }
 
-  const [title, sub] = TAB_META[ui.tab] || TAB_META.gpa;
+  const [title, sub] = TAB_META[ui.tab] || TAB_META.home;
   document.getElementById('page-title').textContent = title;
   document.getElementById('page-sub').textContent = sub;
 
@@ -727,6 +802,571 @@ function renderEmptyOnboarding(el) {
     await api('/api/sample', { method: 'POST' });
     toast('已载入合成样例预览（非真实数据）');
     loadState();
+  });
+}
+
+/* ==================== TAB 0: 首页 (#home) ==================== */
+function renderHomeTab(el) {
+  const { settings, dataset, events = [] } = appState;
+  if ((dataset.courses || []).length === 0) return renderEmptyOnboarding(el);
+
+  const portfolio = evaluatePortfolio(dataset.courses, settings, {});
+  const rules = settings.gpaRules;
+  const rulesOk = Boolean(portfolio.rulesStatus?.configured);
+  const maxGpa = Math.max(0.1, toNum(rules?.maxGpa, 4.3) || 4.3);
+
+  const scoredCourses = portfolio.results.filter((r) => r.includeInGpa && r.unweightedPoint !== null);
+  const unscoredIncluded = portfolio.results.filter((r) => r.includeInGpa && r.unweightedPoint === null);
+
+  const ptOf = (r) => (
+    portfolio.isUnweightedMode || settings.useWeightedGpa === false
+      ? r.unweightedPoint
+      : (r.weightedPoint ?? r.unweightedPoint)
+  );
+
+  const chartCourses = ui.homeChartSort === 'gpa'
+    ? scoredCourses.slice().sort((a, b) => {
+      const pa = toNum(ptOf(a), -1);
+      const pb = toNum(ptOf(b), -1);
+      if (pb !== pa) return pb - pa;
+      return toNum(b.effectivePercent, -1) - toNum(a.effectivePercent, -1);
+    })
+    : scoredCourses.slice();
+
+  const avgPctIncluded = (() => {
+    const vals = portfolio.results
+      .filter((r) => r.includeInGpa && r.effectivePercent !== null)
+      .map((r) => r.effectivePercent);
+    return vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+  })();
+  const scoredCredits = roundTo(scoredCourses.reduce((s, r) => s + (toNum(r.credits, 0) || 0), 0), 2);
+
+  const gaugeVal = rulesOk && portfolio.primaryGpa !== null ? portfolio.primaryGpa : 0;
+  const gaugeCirc = 2 * Math.PI * 36;
+  const gaugePct = Math.max(0, Math.min(1, gaugeVal / maxGpa));
+  const gaugeOffset = gaugeCirc * (1 - gaugePct);
+
+  const modeLabel = portfolio.isUnweightedMode
+    ? '无加权模式'
+    : (settings.useWeightedGpa === false ? '未加权 GPA' : '加权 GPA');
+  const altModeText = !portfolio.isUnweightedMode && rulesOk
+    ? (settings.useWeightedGpa === false
+      ? `加权 ${fmtGpa(portfolio.weightedGpa, rules)}`
+      : `未加权 ${fmtGpa(portfolio.unweightedGpa, rules)}`)
+    : '';
+  const targetGapText = rulesOk && portfolio.gpaGap !== null
+    ? (portfolio.gpaGap <= 0
+      ? `🏆 已达标 (${fmtInputVal(portfolio.targetGpa)})`
+      : `🎯 距目标 -${fmtGpa(Math.abs(portfolio.gpaGap), rules)}`)
+    : '';
+
+  // Interactive SVG Vertical Column Chart
+  let chartHtml = '';
+  if (chartCourses.length === 0) {
+    chartHtml = `
+      <div class="home-chart-empty">
+        <div class="home-chart-empty-ico" aria-hidden="true">📊</div>
+        <strong>暂无已出分且计入 GPA 的课程</strong>
+        <span class="muted">${rulesOk ? '同步到课程总评后，将自动绘制各科彩色 GPA 柱状统计图' : '完成 GPA 规则配置后，将自动绘制各科 GPA 柱状统计图'}</span>
+      </div>
+    `;
+  } else {
+    const W = Math.max(540, chartCourses.length * 76 + 150);
+    const H = 290;
+    const padL = 44;
+    const padR = 98;
+    const padT = 46;
+    const padB = 64;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const baseLineY = padT + plotH;
+    const yOf = (v) => padT + (1 - Math.max(0, Math.min(maxGpa, v)) / maxGpa) * plotH;
+
+    let ticks = [];
+    if (maxGpa <= 5.5) {
+      for (let t = 0; t <= Math.floor(maxGpa + 1e-6); t += 1) {
+        if (maxGpa - t > 0.12) ticks.push(t);
+      }
+      ticks.push(maxGpa);
+    } else {
+      const step = maxGpa / 4;
+      ticks = [0, step, step * 2, step * 3, maxGpa];
+    }
+
+    const slotW = plotW / chartCourses.length;
+    const barW = Math.min(44, Math.max(26, slotW * 0.56));
+    const avgGpaVal = rulesOk && portfolio.primaryGpa !== null ? portfolio.primaryGpa : null;
+    const avgY = avgGpaVal !== null ? yOf(avgGpaVal) : null;
+    const avgLabelText = avgGpaVal !== null ? `总绩点 ${fmtGpa(avgGpaVal, rules)}` : '';
+    const avgPillW = Math.max(82, avgLabelText.length * 7.2 + 16);
+
+    const roundedBarPath = (x, y, w, h, r) => {
+      if (h <= 0.5) return '';
+      const rad = Math.min(r, w / 2, h);
+      return `M${x.toFixed(1)},${(y + h).toFixed(1)} V${(y + rad).toFixed(1)} Q${x.toFixed(1)},${y.toFixed(1)} ${(x + rad).toFixed(1)},${y.toFixed(1)} H${(x + w - rad).toFixed(1)} Q${(x + w).toFixed(1)},${y.toFixed(1)} ${(x + w).toFixed(1)},${(y + rad).toFixed(1)} V${(y + h).toFixed(1)} Z`;
+    };
+
+    chartHtml = `
+      <svg class="home-gpa-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="min-width:${W}px;" role="img" aria-label="各科 GPA 统计柱状图">
+        <defs>
+          ${chartCourses.map((r, i) => {
+            const theme = getSubjectTheme(r.course.name, r.track);
+            return `
+              <linearGradient id="home-bar-grad-${i}" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="${esc(theme.accent)}" stop-opacity="0.98" />
+                <stop offset="100%" stop-color="${esc(theme.accent2)}" stop-opacity="0.82" />
+              </linearGradient>
+            `;
+          }).join('')}
+        </defs>
+
+        ${ticks.map((tv) => {
+          const y = yOf(tv);
+          const isZero = Math.abs(tv) < 1e-6;
+          return `
+            <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}"
+              stroke="${isZero ? 'var(--border-strong)' : 'var(--border)'}"
+              stroke-width="${isZero ? 1.2 : 1}"
+              ${isZero ? '' : 'stroke-dasharray="4 4"'} />
+            <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" font-weight="600" fill="var(--muted)" class="tabnum">${tv.toFixed(1)}</text>
+          `;
+        }).join('')}
+
+        ${chartCourses.map((r, i) => {
+          const pt = Math.max(0, toNum(ptOf(r), 0) || 0);
+          const theme = getSubjectTheme(r.course.name, r.track);
+          const cx = padL + slotW * (i + 0.5);
+          const x = cx - barW / 2;
+          const y = yOf(pt);
+          const h = Math.max(3, baseLineY - y);
+          const bandLbl = r.effectiveBand?.label || '—';
+          const bandColor = r.effectiveBand?.color || theme.accent;
+          const shortLbl = chartCourseLabel(r.course.name);
+          const tip = `${r.course.name} · ${fmtPct(r.effectivePercent, rules)} · ${bandLbl} · ${fmtGpa(pt, rules)} GPA`;
+          return `
+            <g class="home-bar-hit" data-home-course="${esc(r.course.id)}" role="button" tabindex="0" aria-label="${esc(tip)}">
+              <title>${esc(tip)}</title>
+              <rect x="${(cx - slotW * 0.44).toFixed(1)}" y="${padT - 34}" width="${(slotW * 0.88).toFixed(1)}" height="${(plotH + 92).toFixed(1)}" rx="10" fill="transparent" class="home-bar-hover-bg" />
+              <rect x="${x.toFixed(1)}" y="${padT}" width="${barW.toFixed(1)}" height="${plotH}" rx="8" fill="var(--surface-subtle)" opacity="0.52" />
+              <path d="${roundedBarPath(x, y, barW, h, 8)}" fill="url(#home-bar-grad-${i})" class="home-bar-rect" />
+              <text x="${cx.toFixed(1)}" y="${Math.max(14, y - 20).toFixed(1)}" text-anchor="middle" font-size="12" font-weight="800" fill="var(--ink)" class="tabnum">${esc(fmtGpa(pt, rules))}</text>
+              <text x="${cx.toFixed(1)}" y="${Math.max(27, y - 6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="750" fill="${esc(bandColor)}">${esc(bandLbl)}</text>
+              <text x="${cx.toFixed(1)}" y="${(baseLineY + 23).toFixed(1)}" text-anchor="middle" font-size="15">${theme.icon}</text>
+              <text x="${cx.toFixed(1)}" y="${(baseLineY + 42).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="680" fill="var(--ink-2)">${esc(shortLbl)}</text>
+            </g>
+          `;
+        }).join('')}
+
+        ${avgY !== null ? `
+          <g class="home-avg-line" pointer-events="none">
+            <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${W - padR + 4}" y2="${avgY.toFixed(1)}" stroke="#6366f1" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.92" />
+            <rect x="${(W - padR + 6).toFixed(1)}" y="${Math.max(4, Math.min(baseLineY - 22, avgY - 11)).toFixed(1)}" width="${Math.min(90, avgPillW).toFixed(1)}" height="22" rx="11" fill="#4f46e5" />
+            <text x="${(W - padR + 6 + Math.min(90, avgPillW) / 2).toFixed(1)}" y="${Math.max(19, Math.min(baseLineY - 7, avgY + 4)).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="750" fill="#ffffff" class="tabnum">${esc(avgLabelText)}</text>
+          </g>
+        ` : ''}
+      </svg>
+    `;
+  }
+
+  // Right panel: recent N hours messages + upcoming deadlines in window
+  const now = new Date();
+  const nowMs = now.getTime();
+  const todayKey = getTodayDayKey();
+  const hours = Math.min(720, Math.max(1, Math.round(Number(settings.homeRecentHours) || 24)));
+  const windowMs = hours * 3600000;
+  const courseById = new Map((dataset.courses || []).map((c) => [c.id, c]));
+
+  const windowEvents = (events || [])
+    .map((ev) => ({ ev, ts: ev?.createdAt ? new Date(ev.createdAt).getTime() : NaN }))
+    .filter(({ ts }) => Number.isFinite(ts) && nowMs - ts <= windowMs && nowMs - ts >= -60000)
+    .sort((a, b) => b.ts - a.ts)
+    .map(({ ev }) => ev);
+
+  const hasOlderEvents = (events || []).some((ev) => {
+    const ts = ev?.createdAt ? new Date(ev.createdAt).getTime() : NaN;
+    return Number.isFinite(ts) && nowMs - ts > windowMs;
+  });
+
+  const filteredMsgs = windowEvents.filter((ev) => {
+    if (ui.homeMsgFilter === 'grade') return isHighSignalGradeEvent(ev);
+    if (ui.homeMsgFilter === 'ddl') return !isHighSignalGradeEvent(ev);
+    return true;
+  });
+  const unreadWindowIds = windowEvents.filter((e) => !e.read && e.id).map((e) => e.id);
+
+  const upcomingAll = (dataset.tasks || [])
+    .filter((t) => {
+      if (!isTaskActive(t, settings.localDone, now) || !t.dueDate) return false;
+      const ts = new Date(t.dueDate).getTime();
+      return Number.isFinite(ts) && ts >= nowMs && ts <= nowMs + windowMs;
+    })
+    .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
+  const upcomingTop3 = upcomingAll.slice(0, 3);
+
+  const presets = [
+    [6, '6h'],
+    [24, '24h'],
+    [48, '48h'],
+    [72, '72h'],
+    [168, '7天'],
+  ];
+
+  // Bottom 3-Card Quick-Glance Strip
+  const rawTimetable = dataset.timetable || {};
+  const cleanTimetable = {
+    ...rawTimetable,
+    slots: (rawTimetable.slots || []).filter(isValidTimetableItem),
+    datedEvents: (rawTimetable.datedEvents || []).filter(isValidTimetableItem),
+  };
+  const hasTimetable = cleanTimetable.datedEvents.length > 0 || cleanTimetable.slots.length > 0;
+  const clsNow = hasTimetable ? resolveClassNow(cleanTimetable, settings.bellSchedule, now) : null;
+
+  let qRadarTitle = '尚未同步课表';
+  let qRadarSub = '点击前往智能课表导入或排课';
+  let qRadarPill = '去配置';
+  let qRadarPillCls = 'pill-accent';
+  if (hasTimetable && clsNow?.current) {
+    qRadarTitle = shortCourseName(clsNow.current.courseName, 20);
+    qRadarSub = `正在上课 · 剩 ${clsNow.current.minutesLeft} 分${clsNow.current.room ? ` · ${clsNow.current.room}` : ''}`;
+    qRadarPill = '进行中';
+    qRadarPillCls = 'pill-positive';
+  } else if (hasTimetable && clsNow?.next) {
+    qRadarTitle = shortCourseName(clsNow.next.courseName, 20);
+    qRadarSub = `${clsNow.next.countdown}${clsNow.next.room ? ` · ${clsNow.next.room}` : ''}`;
+    qRadarPill = '下一节';
+    qRadarPillCls = 'pill-info';
+  } else if (hasTimetable) {
+    qRadarTitle = `${clsNow?.weekdayZh || '今日'} 暂无后续课程`;
+    qRadarSub = '点击查看本周完整轮换课表';
+    qRadarPill = '查看课表';
+    qRadarPillCls = '';
+  }
+
+  const urgentTasks = (dataset.tasks || [])
+    .filter((t) => {
+      if (!isTaskActive(t, settings.localDone, now)) return false;
+      const b = getTimelineBucket(t, settings.localDone, now);
+      return b === 'overdue' || b === 'soon48';
+    })
+    .sort((a, b) => {
+      const aOver = classifyTaskBucket(a, settings.localDone, now) === 'overdue' ? 0 : 1;
+      const bOver = classifyTaskBucket(b, settings.localDone, now) === 'overdue' ? 0 : 1;
+      if (aOver !== bOver) return aOver - bOver;
+      const ta = a.dueDate ? new Date(a.dueDate).getTime() : 9e15;
+      const tb = b.dueDate ? new Date(b.dueDate).getTime() : 9e15;
+      return ta - tb;
+    });
+  const soonestTask = urgentTasks[0] || null;
+  const overdueCount = urgentTasks.filter((t) => classifyTaskBucket(t, settings.localDone, now) === 'overdue').length;
+  const soon48Count = urgentTasks.length - overdueCount;
+
+  const topRoi = rulesOk ? (portfolio.opportunities?.[0] || null) : null;
+
+  el.innerHTML = `
+    <div class="stack">
+      <div class="home-stage">
+        <!-- Left Panel: Total GPA + Vertical Course Column Chart -->
+        <section class="home-gpa-card" aria-label="总绩点与各科 GPA 统计图">
+          <div class="home-gpa-top">
+            <div class="home-gpa-hero-left">
+              <div class="home-gpa-gauge" aria-hidden="true">
+                <svg viewBox="0 0 88 88" width="88" height="88">
+                  <defs>
+                    <linearGradient id="home-gauge-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                      <stop offset="0%" stop-color="#6ee7b7" />
+                      <stop offset="50%" stop-color="#7dd3fc" />
+                      <stop offset="100%" stop-color="#f9a8d4" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="44" cy="44" r="36" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="8" />
+                  <circle cx="44" cy="44" r="36" fill="none" stroke="url(#home-gauge-grad)" stroke-width="8" stroke-linecap="round"
+                    stroke-dasharray="${gaugeCirc.toFixed(2)}" stroke-dashoffset="${gaugeOffset.toFixed(2)}" />
+                </svg>
+                <span class="home-gpa-gauge-pct">${rulesOk && portfolio.primaryGpa !== null ? `${Math.round(gaugePct * 100)}%` : '—'}</span>
+              </div>
+              <div class="home-gpa-readout">
+                <div class="home-gpa-eyebrow">${esc(dataset.semester || '当前学期')} · ${esc(modeLabel)}</div>
+                <div class="home-gpa-val-row">
+                  <span class="home-gpa-val tabnum">${rulesOk ? fmtGpa(portfolio.primaryGpa, rules) : '—'}</span>
+                  <span class="home-gpa-max tabnum">/ 满绩 ${esc(maxGpa)}</span>
+                  ${altModeText ? `<span class="hero-pill">${esc(altModeText)}</span>` : ''}
+                  ${!rulesOk ? '<button class="btn btn-xs hero-edit-rules-btn" id="home-go-rules" type="button">配置 GPA 规则</button>' : ''}
+                </div>
+                <div class="home-gpa-chips">
+                  <span class="hero-pill">📊 均分 ${avgPctIncluded !== null ? fmtPct(avgPctIncluded, rules) : '—'}</span>
+                  <span class="hero-pill">🎓 已计分 ${scoredCourses.length} 门 · ${scoredCredits} 学分</span>
+                  ${targetGapText ? `<span class="hero-pill ${portfolio.gpaGap <= 0 ? 'ok' : ''}">${esc(targetGapText)}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="home-gpa-actions">
+              <div class="seg home-seg" role="group" aria-label="图表排序">
+                <button type="button" data-home-sort="gpa" class="${ui.homeChartSort === 'gpa' ? 'active' : ''}">按绩点</button>
+                <button type="button" data-home-sort="order" class="${ui.homeChartSort === 'order' ? 'active' : ''}">按原序</button>
+              </div>
+              <button type="button" class="btn btn-xs home-enter-gpa-btn" id="home-go-gpa">进入全科算分 →</button>
+            </div>
+          </div>
+
+          <div class="home-gpa-chart-wrap">
+            ${chartHtml}
+          </div>
+
+          <div class="home-gpa-foot">
+            <span class="muted">
+              ${unscoredIncluded.length > 0
+                ? `另有 ${unscoredIncluded.length} 门暂无成绩课程，出分后将自动计入图表`
+                : '点击任意柱子直达对应课程的深度算分与期末反推'}
+            </span>
+            <button type="button" class="btn btn-xs" id="home-go-history">查看每日趋势 →</button>
+          </div>
+        </section>
+
+        <!-- Right Panel: Configurable N-Hour Latest Messages -->
+        <section class="home-msg-card" aria-label="最新消息">
+          <div class="home-msg-head">
+            <div class="row" style="gap:8px;flex-wrap:nowrap;">
+              <h2 class="card-title">最新消息</h2>
+              <span class="pill pill-accent">${filteredMsgs.length} 条</span>
+            </div>
+            ${unreadWindowIds.length > 0
+              ? `<button class="btn btn-xs" id="home-read-all" type="button">全部已读</button>`
+              : ''}
+          </div>
+
+          <div class="home-hours-bar">
+            <div class="home-hours-inline">
+              <span class="muted" style="font-weight:620;white-space:nowrap;">最近</span>
+              <input type="number" id="home-hours-input" class="home-hours-input tabnum" min="1" max="720" step="1" value="${hours}" aria-label="最新消息时间窗口（小时）" />
+              <span class="muted" style="font-weight:620;white-space:nowrap;">小时</span>
+              <button id="home-hours-apply" class="btn btn-xs btn-primary" type="button">确定</button>
+            </div>
+            <div class="home-preset-row" role="group" aria-label="时间窗口预设">
+              ${presets.map(([val, lbl]) => `
+                <button type="button" class="home-preset-btn ${hours === val ? 'active' : ''}" data-home-preset="${val}">${lbl}</button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="home-msg-filters" role="group" aria-label="消息类型筛选">
+            <button type="button" class="chip-btn ${ui.homeMsgFilter === 'all' ? 'active' : ''}" data-home-filter="all">全部</button>
+            <button type="button" class="chip-btn ${ui.homeMsgFilter === 'grade' ? 'active' : ''}" data-home-filter="grade">成绩与评语</button>
+            <button type="button" class="chip-btn ${ui.homeMsgFilter === 'ddl' ? 'active' : ''}" data-home-filter="ddl">作业与 DDL</button>
+          </div>
+
+          <div class="home-msg-list">
+            ${filteredMsgs.length === 0
+              ? `
+                <div class="home-msg-empty">
+                  <div class="home-msg-empty-ico" aria-hidden="true">🕊️</div>
+                  <strong>最近 ${hours} 小时内暂无新的成绩、评语或作业变动</strong>
+                  <span class="muted">扩展自动监测 ManageBac 更新</span>
+                  ${hasOlderEvents && hours < 168
+                    ? '<button type="button" class="btn btn-xs btn-primary" id="home-expand-7d" style="margin-top:6px;">扩大到 7 天 (168h)</button>'
+                    : ''}
+                </div>
+              `
+              : filteredMsgs.map((ev) => {
+                const meta = describeEventMeta(ev);
+                const course = ev.courseId ? courseById.get(ev.courseId) : null;
+                const theme = getSubjectTheme(ev.courseName || course?.name || '', course?.track || '');
+                const relTime = formatRelativeAgo(ev.createdAt, nowMs);
+                return `
+                  <button type="button" class="home-msg-item ${ev.read ? '' : 'unread'}" style="${subjectStyleVars(theme)}"
+                    data-home-ev-id="${esc(ev.id || '')}"
+                    data-home-ev-read="${ev.read ? '1' : '0'}"
+                    data-home-ev-target="${meta.isGrade ? 'history' : 'tasks'}">
+                    <div class="home-msg-top">
+                      <span class="pill ${meta.cls}">${esc(meta.label)}</span>
+                      <div class="home-msg-meta-right">
+                        ${relTime ? `<span class="home-msg-time">${esc(relTime)}</span>` : ''}
+                        ${ev.read ? '' : '<span class="home-unread-dot" aria-label="未读"></span>'}
+                      </div>
+                    </div>
+                    <div class="home-msg-title">${esc(ev.title || '课程动态')}</div>
+                    ${ev.detail ? `<div class="home-msg-detail">${esc(ev.detail)}</div>` : ''}
+                  </button>
+                `;
+              }).join('')}
+          </div>
+
+          ${upcomingTop3.length > 0 ? `
+            <div class="home-upcoming-mini">
+              <div class="home-upcoming-head">
+                <span>未来 ${hours} 小时内即将截止 (${upcomingAll.length})</span>
+                <button type="button" class="btn-ghost" style="padding:2px 7px;font-size:11px;" id="home-upcoming-more">全部 →</button>
+              </div>
+              ${upcomingTop3.map((t) => {
+                const course = courseById.get(t.courseId);
+                const theme = getSubjectTheme(t.courseName || course?.name || '', course?.track || '');
+                const cd = formatRichCountdown(t.dueDate, todayKey, now);
+                const cdCls = cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : (cd.level === 'info' ? 'pill-info' : ''));
+                return `
+                  <button type="button" class="home-upcoming-row" data-home-go-tasks="1">
+                    <span class="home-upcoming-dot" style="background:${esc(theme.accent)};"></span>
+                    <span class="home-upcoming-title" title="${esc(t.title)}">${esc(t.title)}</span>
+                    <span class="pill ${cdCls}" style="flex-shrink:0;">${esc(cd.text)}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          ` : ''}
+        </section>
+      </div>
+
+      <!-- Bottom 3-Card Quick-Glance Strip -->
+      <div class="home-quick-strip">
+        <button type="button" class="home-quick-card radar" id="home-quick-schedule">
+          <div class="home-quick-ico" aria-hidden="true">${clsNow?.current ? '🟢' : '🗓️'}</div>
+          <div class="home-quick-body">
+            <div class="home-quick-label">
+              <span>下节课雷达</span>
+              <span class="pill ${qRadarPillCls}">${esc(qRadarPill)}</span>
+            </div>
+            <div class="home-quick-val">${esc(qRadarTitle)}</div>
+            <div class="home-quick-sub">${esc(qRadarSub)}</div>
+          </div>
+        </button>
+
+        <button type="button" class="home-quick-card ddl" id="home-quick-tasks">
+          <div class="home-quick-ico" aria-hidden="true">${urgentTasks.length > 0 ? '🔥' : '✨'}</div>
+          <div class="home-quick-body">
+            <div class="home-quick-label">
+              <span>近期紧急 DDL</span>
+              <span class="pill ${overdueCount > 0 ? 'pill-danger' : (urgentTasks.length > 0 ? 'pill-warn' : 'pill-positive')}">${urgentTasks.length > 0 ? `${urgentTasks.length} 项` : '轻松'}</span>
+            </div>
+            <div class="home-quick-val">
+              ${urgentTasks.length > 0
+                ? `${overdueCount > 0 ? `逾期 ${overdueCount} · ` : ''}48h 内 ${soon48Count} 项`
+                : '未来 48h 暂无紧急作业'}
+            </div>
+            <div class="home-quick-sub">${soonestTask ? `最近：${esc(shortCourseName(soonestTask.title, 22))}` : '点击进入作业与月历管理'}</div>
+          </div>
+        </button>
+
+        <button type="button" class="home-quick-card roi" id="home-quick-roi" ${topRoi ? `data-home-roi="${esc(topRoi.courseId)}"` : ''}>
+          <div class="home-quick-ico" aria-hidden="true">🚀</div>
+          <div class="home-quick-body">
+            <div class="home-quick-label">
+              <span>最划算提分机会</span>
+              ${topRoi
+                ? `<span class="pill pill-accent">差 ${Math.max(0, Number(topRoi.gapPercent || 0)).toFixed(1)}%</span>`
+                : '<span class="pill">算分</span>'}
+            </div>
+            <div class="home-quick-val">
+              ${!rulesOk
+                ? '待配置 GPA 规则'
+                : (topRoi ? esc(shortCourseName(topRoi.courseName, 20)) : '已计分课程均已登顶')}
+            </div>
+            <div class="home-quick-sub">
+              ${!rulesOk
+                ? '配置规则后自动推荐提分杠杆'
+                : (topRoi
+                  ? `${esc(topRoi.currentLabel || '—')} → ${esc(topRoi.nextLabel || '下一档')}${topRoi.gpaGain > 0 ? ` · ${fmtDeltaGpa(topRoi.gpaGain, rules)} GPA` : ''}`
+                  : '点击进入全科期末总分模拟器')}
+            </div>
+          </div>
+        </button>
+      </div>
+    </div>
+  `;
+
+  el.querySelector('#home-go-rules')?.addEventListener('click', () => goTab('gpa-rules'));
+  el.querySelector('#home-go-gpa')?.addEventListener('click', () => goTab('gpa'));
+  el.querySelector('#home-go-history')?.addEventListener('click', () => goTab('history'));
+  el.querySelector('#home-quick-schedule')?.addEventListener('click', () => goTab('schedule'));
+  el.querySelector('#home-quick-tasks')?.addEventListener('click', () => goTab('tasks'));
+  el.querySelector('#home-upcoming-more')?.addEventListener('click', () => goTab('tasks'));
+  el.querySelectorAll('[data-home-go-tasks]').forEach((b) => {
+    b.addEventListener('click', () => goTab('tasks'));
+  });
+  el.querySelector('#home-quick-roi')?.addEventListener('click', (e) => {
+    const cid = e.currentTarget.dataset.homeRoi;
+    if (cid) ui.selectedCourseId = cid;
+    goTab('gpa');
+  });
+
+  el.querySelectorAll('[data-home-sort]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.homeChartSort = b.dataset.homeSort;
+      renderHomeTab(el);
+    });
+  });
+
+  el.querySelectorAll('[data-home-course]').forEach((node) => {
+    const openCourse = () => {
+      ui.selectedCourseId = node.dataset.homeCourse;
+      goTab('gpa');
+    };
+    node.addEventListener('click', openCourse);
+    node.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openCourse();
+      }
+    });
+  });
+
+  el.querySelectorAll('[data-home-filter]').forEach((b) => {
+    b.addEventListener('click', () => {
+      ui.homeMsgFilter = b.dataset.homeFilter;
+      renderHomeTab(el);
+    });
+  });
+
+  let lastSubmittedHours = hours;
+  const applyHours = async (rawVal) => {
+    const parsed = Math.round(Number(rawVal));
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.min(720, Math.max(1, parsed));
+    const inp = el.querySelector('#home-hours-input');
+    if (inp) inp.value = String(clamped);
+    if (clamped === lastSubmittedHours) return;
+    lastSubmittedHours = clamped;
+    const ok = await patchSettings({ homeRecentHours: clamped });
+    if (ok) toast(`已切换为最近 ${clamped} 小时消息窗口`);
+    else lastSubmittedHours = hours;
+  };
+
+  const hoursInp = el.querySelector('#home-hours-input');
+  el.querySelector('#home-hours-apply')?.addEventListener('click', () => applyHours(hoursInp?.value));
+  hoursInp?.addEventListener('change', () => applyHours(hoursInp.value));
+  hoursInp?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      applyHours(hoursInp.value);
+    }
+  });
+
+  el.querySelectorAll('[data-home-preset]').forEach((b) => {
+    b.addEventListener('click', () => applyHours(b.dataset.homePreset));
+  });
+  el.querySelector('#home-expand-7d')?.addEventListener('click', () => applyHours(168));
+
+  el.querySelector('#home-read-all')?.addEventListener('click', async () => {
+    if (unreadWindowIds.length === 0) return;
+    const res = await api('/api/events/read', { method: 'POST', body: { ids: unreadWindowIds } });
+    if (res.ok) {
+      toast('已将当前窗口消息全部标记已读');
+      loadState({ silent: true });
+    } else {
+      toast('标记已读失败');
+    }
+  });
+
+  el.querySelectorAll('[data-home-ev-id]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.homeEvId;
+      const isUnread = btn.dataset.homeEvRead === '0';
+      const target = btn.dataset.homeEvTarget || 'history';
+      if (isUnread && id) {
+        await api('/api/events/read', { method: 'POST', body: { ids: [id] } });
+        if (Array.isArray(appState.events)) {
+          appState.events = appState.events.map((e) => (e.id === id ? { ...e, read: true } : e));
+        }
+      }
+      goTab(target);
+    });
   });
 }
 
@@ -3765,7 +4405,8 @@ function render() {
   const el = document.getElementById('view');
   try {
     renderShell();
-    if (ui.tab === 'gpa') renderGpaTab(el);
+    if (ui.tab === 'home') renderHomeTab(el);
+    else if (ui.tab === 'gpa') renderGpaTab(el);
     else if (ui.tab === 'tasks') renderTasksTab(el);
     else if (ui.tab === 'schedule') renderScheduleTab(el);
     else if (ui.tab === 'history') renderHistoryTab(el);
@@ -3801,7 +4442,7 @@ window.addEventListener('keydown', (e) => {
   }
 });
 window.addEventListener('hashchange', () => {
-  const h = normalizeTab((location.hash || '#gpa').replace('#', ''));
+  const h = normalizeTab((location.hash || '#home').replace('#', ''));
   if (h !== ui.tab) {
     ui.tab = h;
     render();

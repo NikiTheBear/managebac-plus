@@ -1274,3 +1274,79 @@ test('v0.5.2 LocalStore: upgrades legacy guessed BNDS bellSchedule and heals raw
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('homeRecentHours setting defaults to 24, persists, clamps 1..720 & Home tab wiring', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-home-hours-'));
+  const server = createAppServer({ dataDir: tmpDir });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    const initial = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(initial.settings.homeRecentHours, 24);
+
+    const patchRes = async (body) => (await fetch(`${base}/api/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })).json();
+
+    const p48 = await patchRes({ homeRecentHours: 48 });
+    assert.equal(p48.ok, true);
+    assert.equal(p48.settings.homeRecentHours, 48);
+
+    const st48 = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(st48.settings.homeRecentHours, 48);
+
+    const reloaded = new LocalStore(tmpDir);
+    assert.equal(reloaded.getState().settings.homeRecentHours, 48);
+
+    const pLow = await patchRes({ homeRecentHours: 0 });
+    assert.equal(pLow.settings.homeRecentHours, 1);
+
+    const pHigh = await patchRes({ homeRecentHours: 9999 });
+    assert.equal(pHigh.settings.homeRecentHours, 720);
+
+    const pBad = await patchRes({ homeRecentHours: 'abc' });
+    assert.equal(pBad.settings.homeRecentHours, 720);
+
+    const pEmpty = await patchRes({ homeRecentHours: '' });
+    assert.equal(pEmpty.settings.homeRecentHours, 720);
+
+    // Self-healing idempotency for legacy DB missing homeRecentHours
+    const healDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-home-heal-'));
+    try {
+      const healDbPath = path.join(healDir, 'db.json');
+      fs.writeFileSync(healDbPath, JSON.stringify({
+        schemaVersion: 3,
+        settings: { theme: 'light', gpaRulesCompleted: true, gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43) },
+        dataset: { source: 'empty', courses: [], tasks: [], timetable: { mode: 'weekly', source: '', updatedAt: null, slots: [], datedEvents: [] } },
+      }));
+      const h1 = new LocalStore(healDir);
+      assert.equal(h1.getState().settings.homeRecentHours, 24);
+      const savedOnce = JSON.parse(fs.readFileSync(healDbPath, 'utf8'));
+      assert.equal(savedOnce.settings.homeRecentHours, 24);
+      const mtimeBefore = fs.statSync(healDbPath).mtimeMs;
+      const h2 = new LocalStore(healDir);
+      assert.equal(h2.getState().settings.homeRecentHours, 24);
+      assert.equal(fs.statSync(healDbPath).mtimeMs, mtimeBefore);
+    } finally {
+      fs.rmSync(healDir, { recursive: true, force: true });
+    }
+
+    const indexHtml = fs.readFileSync(path.resolve('web/index.html'), 'utf8');
+    assert.ok(indexHtml.includes('data-tab="home"'), 'web/index.html should contain data-tab="home"');
+
+    const appJs = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+    const tabMetaIdx = appJs.indexOf('const TAB_META =');
+    const uiIdx = appJs.indexOf('const ui =');
+    assert.ok(tabMetaIdx !== -1, 'web/app.js should declare const TAB_META =');
+    assert.ok(uiIdx !== -1, 'web/app.js should declare const ui =');
+    assert.ok(tabMetaIdx < uiIdx, 'const TAB_META = must appear before const ui =');
+    const tabMetaBlock = appJs.slice(tabMetaIdx, uiIdx);
+    assert.match(tabMetaBlock, /\bhome\s*:/, 'TAB_META should contain home:');
+  } finally {
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
