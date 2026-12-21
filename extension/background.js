@@ -1,5 +1,5 @@
 /**
- * ManageBac+ Collector Service Worker (MV3 · v0.3.0)
+ * ManageBac+ Collector Service Worker (MV3)
  * 职责：
  *   1. 转发 content.js 采集的真实 BNDS 数据到本地 Web 服务 (http://127.0.0.1:4321/api/sync)
  *   2. 维护扩展本地轻量缓存（mbp_last_result / mbp_last_sync_report），离线时弹窗也可查看
@@ -8,7 +8,6 @@
  */
 
 const WEB_API = 'http://127.0.0.1:4321';
-const MAX_SWEEP_COURSES = 12;
 const SWEEP_TIMEOUT_MS = 5000;
 const SWEEP_POLL_INTERVAL_MS = 350;
 const AUTO_SYNC_ALARM = 'mbp_auto_sync';
@@ -49,9 +48,15 @@ async function getAutoSyncConfig() {
 async function ensureAutoSyncAlarm() {
   if (!chrome.alarms?.create) return;
   const cfg = await getAutoSyncConfig();
-  await chrome.alarms.clear(AUTO_SYNC_ALARM);
-  if (cfg.enabled) {
-    chrome.alarms.create(AUTO_SYNC_ALARM, { periodInMinutes: Math.max(1, Math.round(cfg.intervalSeconds / 60)) });
+  const existing = await chrome.alarms.get(AUTO_SYNC_ALARM);
+  if (!cfg.enabled) {
+    if (existing) await chrome.alarms.clear(AUTO_SYNC_ALARM);
+    return;
+  }
+  // Service Worker 唤醒时保留原定触发时间，避免下一次同步不断推迟。
+  const periodInMinutes = Math.max(1, cfg.intervalSeconds / 60);
+  if (existing?.periodInMinutes !== periodInMinutes) {
+    await chrome.alarms.create(AUTO_SYNC_ALARM, { periodInMinutes });
   }
 }
 
@@ -96,13 +101,11 @@ async function pushSync(payload, silent = false) {
     mbp_last_payload: payload,
     mbp_last_sync_at: nowIso,
   };
-  if (payload?.syncReport) {
+  if (payload?.syncReport && payload.syncReport.mode !== 'current_page') {
     storagePatch.mbp_last_sync_report = payload.syncReport;
-    if (payload.syncReport.mode === 'fetch' || payload.syncReport.mode === 'background_tab') {
-      storagePatch.mbp_last_full_sync_at = nowIso;
-    }
   }
-  await chrome.storage.local.set(storagePatch);
+  // 本地缓存写入失败时仍需把数据传给工作台。
+  await chrome.storage.local.set(storagePatch).catch(() => {});
 
   try {
     const r = await fetch(`${WEB_API}/api/sync`, {
@@ -113,8 +116,8 @@ async function pushSync(payload, silent = false) {
     if (!r.ok) return { ok: false, serverOnline: false, reason: `http_${r.status}` };
     const data = await r.json();
     const resPatch = { mbp_last_result: data };
-    if (data?.syncReport) resPatch.mbp_last_sync_report = data.syncReport;
-    await chrome.storage.local.set(resPatch);
+    if (data?.lastSyncReport) resPatch.mbp_last_sync_report = data.lastSyncReport;
+    await chrome.storage.local.set(resPatch).catch(() => {});
 
     if (data.newEventsCount > 0) {
       await chrome.action.setBadgeText({ text: String(data.newEventsCount) });
@@ -134,17 +137,59 @@ async function pushSync(payload, silent = false) {
   }
 }
 
-async function triggerActiveSync(silent = false) {
-  const tabs = await chrome.tabs.query({ url: 'https://*.managebac.cn/*' });
-  const visibleTabs = tabs.filter((t) => t.id !== bgSweepTabId);
-  if (visibleTabs.length === 0) {
-    return { ok: false, reason: 'no_mb_tab', hint: '请先在浏览器打开并登录 bnds.managebac.cn' };
+// 闹钟、各标签页定时器和手动按钮共用同一次全量同步。
+let fullSync = null;
+function triggerActiveSync(silent = false, preferredId = null) {
+  if (fullSync && !silent) {
+    // 手动请求与自动冷却检查同时到达时，仍应真正执行一次。
+    return fullSync.then((result) => result.skipped === 'cooldown'
+      ? triggerActiveSync(false, preferredId) : result);
   }
-  const target = visibleTabs.find((t) => t.active) || visibleTabs[0];
+  if (!fullSync) {
+    fullSync = runSync(silent, preferredId).finally(() => { fullSync = null; });
+  }
+  return fullSync;
+}
+
+async function runSync(silent, preferredId) {
+  const cfg = await getAutoSyncConfig();
+  if (silent) {
+    const last = new Date(cfg.lastFullSyncAt || 0).getTime();
+    const cooldown = cfg.intervalSeconds * 1000 - 5000;
+    if (!cfg.enabled || Date.now() - last < cooldown
+      || Date.now() - cfg.lastFullSyncStartedAt < getInFlightLockMs(cfg.intervalSeconds)) {
+      return { ok: true, skipped: 'cooldown' };
+    }
+  }
+  const tabs = await chrome.tabs.query({ url: 'https://*.managebac.cn/*' });
+  const targets = tabs.filter((t) => t.id !== bgSweepTabId && !t.discarded
+    && isAllowedMbUrl(t.url) && /^\/student(?:\/|$)/.test(new URL(t.url).pathname)
+    && !t.url.includes('mbp_bg_sweep=1'));
+  if (!targets.length) {
+    return { ok: false, reason: 'no_mb_tab', hint: '请先在浏览器打开并登录 bnds.managebac.cn 的学生工作区' };
+  }
+  const priority = (tab) => tab.id === preferredId ? 2 : Number(Boolean(tab.active));
+  targets.sort((a, b) => priority(b) - priority(a));
+  const startedAt = Date.now();
+  await chrome.storage.local.set({ mbp_last_full_sync_started_at: startedAt });
+  let success = false;
   try {
-    return await chrome.tabs.sendMessage(target.id, { type: 'RUN_FULL_SYNC', silent: Boolean(silent) });
-  } catch {
-    return { ok: false, reason: 'reload_mb_tab', hint: '请先刷新一下 ManageBac 标签页再同步' };
+    for (const target of targets) {
+      try {
+        const result = await chrome.tabs.sendMessage(target.id, { type: 'RUN_FULL_SYNC', silent });
+        if (result) {
+          success = result.ok && !result.skipped;
+          return result;
+        }
+      } catch { /* 更新插件后，旧页面可能还未刷新 */ }
+    }
+    return { ok: false, reason: 'reload_mb_tab', hint: '请刷新 ManageBac 标签页后重试' };
+  } finally {
+    // 周期从开始时计算。按完成时计算会让一次超过 5 秒的抓取跳过下个周期。
+    await chrome.storage.local.set({
+      mbp_last_full_sync_started_at: 0,
+      ...(success ? { mbp_last_full_sync_at: new Date(startedAt).toISOString() } : {}),
+    });
   }
 }
 
@@ -198,8 +243,8 @@ async function sweepCoursesInBgTab(rawCourses) {
     return { ok: false, reason: 'sweep_in_progress', results: [], warnings: ['已有后台补全任务正在进行'] };
   }
   const courses = (Array.isArray(rawCourses) ? rawCourses : [])
-    .filter((c) => c && c.id && c.url && isAllowedMbUrl(c.url))
-    .slice(0, MAX_SWEEP_COURSES);
+    .filter((c) => c && /^\d+$/.test(c.id) && isAllowedMbUrl(c.url)
+      && new URL(c.url).pathname === `/student/classes/${c.id}/core_tasks`);
   if (courses.length === 0) {
     return { ok: true, results: [], warnings: [], sweptCount: 0, recoveredCount: 0 };
   }
@@ -259,16 +304,7 @@ chrome.runtime.onStartup?.addListener(() => { ensureAutoSyncAlarm().catch(() => 
 ensureAutoSyncAlarm().catch(() => {});
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
-  if (alarm?.name !== AUTO_SYNC_ALARM) return;
-  if (bgSweepInProgress) return;
-  const cfg = await getAutoSyncConfig();
-  if (!cfg.enabled) return;
-  const lastMs = cfg.lastFullSyncAt ? new Date(cfg.lastFullSyncAt).getTime() : 0;
-  const cooldownMs = Math.max(15000, cfg.intervalSeconds * 1000 - 5000);
-  if (lastMs && Date.now() - lastMs < cooldownMs) return;
-  if (cfg.lastFullSyncStartedAt && Date.now() - cfg.lastFullSyncStartedAt < getInFlightLockMs(cfg.intervalSeconds)) return;
-  await chrome.storage.local.set({ mbp_last_full_sync_started_at: Date.now() });
-  await triggerActiveSync(true);
+  if (alarm?.name === AUTO_SYNC_ALARM && !bgSweepInProgress) await triggerActiveSync(true);
 });
 
 chrome.notifications.onClicked.addListener(() => {
@@ -299,28 +335,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       case 'TRIGGER_SYNC':
-        sendResponse(await triggerActiveSync(Boolean(msg.silent)));
+        sendResponse(await triggerActiveSync(Boolean(msg.silent), sender.tab?.id));
         return;
-      case 'SHOULD_AUTO_SYNC': {
-        if (bgSweepInProgress) {
-          const cfg = await getAutoSyncConfig();
-          sendResponse({ ok: true, shouldSync: false, enabled: cfg.enabled, intervalSeconds: cfg.intervalSeconds });
-          return;
-        }
+      case 'GET_AUTO_SYNC_CONFIG': {
         const cfg = await getAutoSyncConfig();
-        if (!cfg.enabled) {
-          sendResponse({ ok: true, shouldSync: false, enabled: false, intervalSeconds: cfg.intervalSeconds });
-          return;
-        }
-        const lastMs = cfg.lastFullSyncAt ? new Date(cfg.lastFullSyncAt).getTime() : 0;
-        const cooledDown = !lastMs || (Date.now() - lastMs >= cfg.intervalSeconds * 1000);
-        const notInFlight = !cfg.lastFullSyncStartedAt || (Date.now() - cfg.lastFullSyncStartedAt > getInFlightLockMs(cfg.intervalSeconds));
-        if (cooledDown && notInFlight) {
-          await chrome.storage.local.set({ mbp_last_full_sync_started_at: Date.now() });
-          sendResponse({ ok: true, shouldSync: true, enabled: cfg.enabled, intervalSeconds: cfg.intervalSeconds });
-          return;
-        }
-        sendResponse({ ok: true, shouldSync: false, enabled: cfg.enabled, intervalSeconds: cfg.intervalSeconds });
+        sendResponse({ ok: true, enabled: cfg.enabled, intervalSeconds: cfg.intervalSeconds });
         return;
       }
       case 'SET_AUTO_SYNC': {

@@ -1,5 +1,5 @@
 /**
- * ManageBac+ v0.5.0 独立本地 Web 工作台
+ * ManageBac+ 独立本地 Web 工作台
  * 零框架、零构建依赖，直接从本地 API (/api/state + SSE /api/stream) 同步状态并调用 /shared/* 引擎。
  */
 import { classifyTaskBucket, isNotAssessed } from '/shared/diff.js';
@@ -32,7 +32,7 @@ const ui = {
   tab: normalizeTab((location.hash || '#gpa').replace('#', '')),
   selectedCourseId: null,
   customTargetPct: {},
-  nonGpaExpanded: false,
+  nonGpaExpanded: true,
   taskView: 'timeline',
   taskDayFilter: null,
   taskCourse: 'all',
@@ -656,7 +656,7 @@ function renderShell() {
   const profileTag = document.getElementById('profile-tag');
   const activeProfile = (appState.profiles || []).find((p) => p.id === settings.profileId);
   if (profileTag && activeProfile) {
-    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.5`;
+    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.5.3`;
   }
 
   const dot = document.getElementById('source-dot');
@@ -740,8 +740,9 @@ function renderGpaTab(el) {
   const portfolio = evaluatePortfolio(dataset.courses, settings, simulations);
   const rulesOk = Boolean(portfolio.rulesStatus?.configured);
 
-  const primaryResults = portfolio.results.filter((r) => r.includeInGpa && !r.course?.nonAcademic);
-  const otherResults = portfolio.results.filter((r) => !r.includeInGpa || r.course?.nonAcademic);
+  const primaryResults = portfolio.results.filter((r) => r.includeInGpa);
+  const otherResults = portfolio.results.filter((r) => !r.includeInGpa);
+  const gradedCount = basePortfolio.results.filter((r) => r.includeInGpa && r.unweightedPoint !== null).length;
 
   if (!ui.selectedCourseId || !portfolio.results.some((r) => r.course.id === ui.selectedCourseId)) {
     ui.selectedCourseId = primaryResults[0]?.course.id || portfolio.results[0]?.course.id;
@@ -787,8 +788,8 @@ function renderGpaTab(el) {
       <button class="radar-chip" id="hero-radar-btn" type="button">
         <span>📅</span>
         <div style="text-align:left;">
-          <div>一键导入课表</div>
-          <div class="radar-chip-sub">支持 .ics 轮换或手动排课</div>
+          <div>同步课表</div>
+          <div class="radar-chip-sub">打开插件同步全部课程和课表</div>
         </div>
       </button>
     `;
@@ -844,7 +845,7 @@ function renderGpaTab(el) {
     .slice(0, 4);
 
   const roiTop3 = rulesOk
-    ? portfolio.opportunities.filter((o) => !courseById.get(o.courseId)?.nonAcademic).slice(0, 3)
+    ? portfolio.opportunities.slice(0, 3)
     : [];
 
   // Course cards grouped by track
@@ -875,7 +876,9 @@ function renderGpaTab(el) {
       : '';
 
     let verdictHtml = '<span class="cc-verdict">不计入 GPA</span>';
-    if (r.includeInGpa) {
+    if (r.includeInGpa && pct === null) {
+      verdictHtml = '<span class="cc-verdict">暂无成绩，暂不计入 GPA</span>';
+    } else if (r.includeInGpa) {
       const tLbl = esc(r.targetLabel || '目标');
       const req = r.reqForTarget;
       if (req?.status === 'secured') {
@@ -1016,7 +1019,7 @@ function renderGpaTab(el) {
           </div>
           <div class="hero-pills">
             <span class="hero-pill">📊 均分 ${avgPctIncluded !== null ? fmtPct(avgPctIncluded, rules) : '—'}</span>
-            <span class="hero-pill">🎓 ${portfolio.totalCredits} 学分 · ${primaryResults.length} 门</span>
+            <span class="hero-pill">🎓 ${basePortfolio.totalCredits} 学分 · ${gradedCount} 门计分</span>
             ${checkedCount > 0
               ? `<span class="hero-pill ${mismatchCount === 0 ? 'ok' : 'warn'}">${mismatchCount === 0 ? `✓ ${matchedCount}/${checkedCount} 与 MB 一致` : `⚠ ${mismatchCount} 门权重偏差`}</span>`
               : '<span class="hero-pill">等待 MB 总评核对</span>'}
@@ -1125,7 +1128,7 @@ function renderGpaTab(el) {
             <h2 class="card-title">全科成绩卡片（一眼看清各板块与期末底线）</h2>
             <div class="muted">${esc(dataset.semester || '当前学期')} · 点击任意卡片直达下方单科深度反推工作台</div>
           </div>
-          <span class="pill pill-accent">${primaryResults.length} 门计入 GPA</span>
+          <span class="pill pill-accent">共 ${portfolio.results.length} 门 · ${gradedCount} 门已计入 GPA</span>
         </div>
         <div class="stack">
           ${groups.length === 0
@@ -1145,7 +1148,7 @@ function renderGpaTab(el) {
           ${otherResults.length > 0 ? `
             <details class="non-gpa-details" id="non-gpa-details" ${ui.nonGpaExpanded ? 'open' : ''}>
               <summary>
-                <span>其他 / 不计入 GPA 课程 (${otherResults.length} 门)</span>
+                <span>不计入 GPA 的课程 (${otherResults.length} 门)</span>
                 <svg class="non-gpa-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
               </summary>
               <div class="non-gpa-body">
@@ -1868,8 +1871,10 @@ function renderTasksTab(el) {
     if (t.submissionType === 'dropbox') {
       pills.push('<span class="context-badge dropbox">📤 需在 MB 上传提交</span>');
     }
-    if (t.missing || t.status === 'missing') {
+    if ((t.missing || t.status === 'missing') && classifyTaskBucket(t, settings.localDone, now) === 'overdue') {
       pills.push('<span class="context-badge missing">⚠️ 缺交 / 待补交</span>');
+    } else if (t.status === 'missing' && !settings.localDone?.[t.id]) {
+      pills.push('<span class="context-badge">待提交</span>');
     } else if (isNotAssessed(t) || /not assessed/i.test(String(t.statusText || ''))) {
       pills.push('<span class="context-badge">⏳ 待截止 · 尚未评分</span>');
     }
@@ -2248,8 +2253,8 @@ function renderTtImportDrawerHtml() {
   return `
     <div class="tt-onboard-card" style="margin-bottom:14px;">
       <div class="row-between">
-        <strong>📥 导入 ManageBac .ics 课表（完美支持轮换 Day 1–N）</strong>
-        <span class="pill pill-accent">推荐</span>
+        <strong>📥 导入 ManageBac .ics 课表</strong>
+        <span class="pill">可选</span>
       </div>
       <div class="muted" style="line-height:1.55;">
         1. 登录 ManageBac → 打开左侧 <strong>Calendar / Timetable</strong> → 点击导出 / 订阅 <strong>.ics</strong><br/>
@@ -2341,6 +2346,22 @@ function renderScheduleTab(el) {
 
   const cls = resolveClassNow(cleanTimetable, bell, now);
   const week = buildWeekTimetable(cleanTimetable, bell, now, ui.scheduleWeekOffset);
+  const lessonCount = (items) => items.filter((s) => s.start || s.period).length;
+  const weekLessons = week.days.reduce((n, day) => n + lessonCount(day.items), 0);
+  // 区分学校已返回的空白日期和还未打开过的周次。
+  const covered = new Set(Array.isArray(cleanTimetable.coveredDates) ? cleanTimetable.coveredDates : []);
+  const isMissingDay = (dayKey, items) => week.isRotating && cleanTimetable.source === 'sync'
+    && !items.length && !covered.has(dayKey);
+  const missingDays = week.days.filter((day) => isMissingDay(day.dayKey, day.items));
+  const missingToday = isMissingDay(cls.todayDayKey, cls.today) && now.getDay() >= 1 && now.getDay() <= 5;
+  const missingTomorrow = isMissingDay(cls.tomorrowDayKey, cls.tomorrow);
+  let todayStatus = lessonCount(cls.today) ? '今日已下课' : '今日无课';
+  if (!hasTimetable || missingToday) todayStatus = '待同步';
+  else if (cls.current) todayStatus = `🟢 上课中 · 剩 ${cls.current.minutesLeft} 分`;
+  else if (cls.next) todayStatus = `⏭ 下节：${cls.next.countdown}`;
+  const schoolOrigin = dataset.schoolOrigin || settings.schoolOrigin || '';
+  const weekUrl = /^https:\/\/[a-z0-9.-]+\.managebac\.cn$/i.test(schoolOrigin)
+    ? `${schoolOrigin}/student/timetables/weekly?start_date=${week.days[0].dayKey}` : '';
   const att = summarizeAttendance(dataset.attendance, settings.attendanceWarningThreshold);
 
   const syncModeLabel = {
@@ -2466,7 +2487,10 @@ function renderScheduleTab(el) {
 
   const renderSlotListHtml = (list, isTodayCard) => {
     if (!list || list.length === 0) {
-      return `<div class="muted" style="padding:14px 4px;">${hasTimetable ? '这一天暂无排课，好好利用自由时间 ✨' : '尚未导入课表，可在下方一键导入 .ics 或手动排课。'}</div>`;
+      const missing = isTodayCard ? missingToday : missingTomorrow;
+      const message = !hasTimetable ? '请先登录 ManageBac，在插件中点击“同步全部课程和课表”。'
+        : missing ? '这一天的课表尚未同步。' : '这一天暂无排课。';
+      return `<div class="muted" style="padding:14px 4px;">${message}</div>`;
     }
     return `
       <div class="sched-slot-list">
@@ -2517,7 +2541,7 @@ function renderScheduleTab(el) {
               ${cls.todayDayLabel ? `<span class="pill pill-accent">${esc(cls.todayDayLabel)}</span>` : ''}
             </div>
             <span class="pill ${cls.current ? 'pill-positive' : 'pill-accent'}">
-              ${cls.current ? `🟢 上课中 · 剩 ${cls.current.minutesLeft} 分` : (cls.next ? `⏭ 下节：${esc(cls.next.countdown)}` : (hasTimetable ? '今日已下课' : '待导入'))}
+              ${esc(todayStatus)}
             </span>
           </div>
           ${renderSlotListHtml(cls.today, true)}
@@ -2529,7 +2553,7 @@ function renderScheduleTab(el) {
               <h2 class="card-title">${esc(cls.tomorrowHeading || '明日课表')}</h2>
               ${cls.tomorrowDayLabel ? `<span class="pill pill-violet">${esc(cls.tomorrowDayLabel)}</span>` : ''}
             </div>
-            <span class="pill">${cls.tomorrow.length} 节课</span>
+            <span class="pill">${!hasTimetable || missingTomorrow ? '待同步' : `${lessonCount(cls.tomorrow)} 节课`}</span>
           </div>
           ${renderSlotListHtml(cls.tomorrow, false)}
         </section>
@@ -2539,11 +2563,14 @@ function renderScheduleTab(el) {
       <div class="card">
         <div class="card-head">
           <div class="row">
-            <h2 class="card-title">本周课表</h2>
+            <h2 class="card-title">${ui.scheduleWeekOffset === 0 ? '本周课表' : '周课表'}</h2>
             <span class="pill">${esc(week.rangeLabel)}</span>
+            ${hasTimetable && missingDays.length < week.days.length ? `<span class="pill">${weekLessons} 节课</span>` : ''}
+            ${missingDays.length > 0 ? `<span class="pill pill-warn">${missingDays.length === week.days.length ? '该周尚未同步' : '部分日期尚未同步'}</span>` : ''}
+            ${cleanTimetable.source === 'manual' ? '<span class="pill pill-warn">手动课表 · 已暂停自动覆盖</span>' : ''}
             ${hasTimetable
               ? `<span class="pill ${week.isRotating ? 'pill-accent' : 'pill-info'}">${week.isRotating ? '🔄 轮换课表模式' : '📅 周循环课表'}</span>`
-              : '<span class="pill pill-warn">尚未导入课表</span>'}
+              : '<span class="pill pill-warn">请在插件中点击“同步全部课程和课表”</span>'}
           </div>
           <div class="row">
             <div class="seg" role="group" aria-label="切换周次">
@@ -2556,6 +2583,12 @@ function renderScheduleTab(el) {
           </div>
         </div>
 
+        ${(!hasTimetable || missingDays.length) && weekUrl ? `
+          <div class="row" style="margin-bottom:12px;">
+            <a class="btn btn-sm" href="${esc(weekUrl)}" target="_blank" rel="noreferrer">在 ManageBac 打开这一周 ↗</a>
+            <span class="muted">打开学校周课表后，插件会自动补充这周的课程。</span>
+          </div>
+        ` : ''}
         ${!hasTimetable ? `
           <div class="tt-onboard-grid">
             ${renderTtImportDrawerHtml()}
@@ -2572,6 +2605,7 @@ function renderScheduleTab(el) {
                   ${(week.days || []).map((d) => `
                     <th class="${d.isToday ? 'tt-today-col' : ''}">
                       <div>${esc(d.weekdayZh)} ${esc(d.shortDate)}</div>
+                      ${isMissingDay(d.dayKey, d.items) ? '<div class="tt-th-sub">未同步</div>' : ''}
                       ${d.dayLabel ? `<div class="tt-th-sub">${esc(d.dayLabel)}</div>` : ''}
                     </th>
                   `).join('')}
@@ -2658,6 +2692,7 @@ function renderScheduleTab(el) {
                 <div class="row" style="margin-bottom:12px;font-size:12.5px;">
                   <span class="pill">课程数：${reportCourseTotal}</span>
                   <span class="pill">任务数：${reportTaskTotal}</span>
+                  ${lastSyncReport.timetable ? `<span class="pill">本地课表：${esc(lastSyncReport.timetable.days)} 天 · ${esc(lastSyncReport.timetable.lessons)} 节</span>` : ''}
                   <span class="muted">同步时间：${lastSyncReport.syncedAt ? new Date(lastSyncReport.syncedAt).toLocaleString('zh-CN') : '—'}</span>
                 </div>
                 ${Array.isArray(lastSyncReport.warnings) && lastSyncReport.warnings.length > 0
@@ -2836,7 +2871,7 @@ function renderHistoryTab(el) {
   const isUnweighted = effectiveWeightingMode === 'none';
   const todayKey = getTodayDayKey();
 
-  const includedCourses = portfolio.results.filter((r) => r.includeInGpa && !r.course?.nonAcademic);
+  const includedCourses = portfolio.results.filter((r) => r.includeInGpa);
   if (!ui.historyCourseId && courses.length > 0) {
     ui.historyCourseId = includedCourses[0]?.course.id || courses[0].id;
   }

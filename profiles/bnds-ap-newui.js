@@ -178,7 +178,8 @@ export const BNDS_AP_NEWUI_PROFILE = {
     classCoreTasks: (id) => `/student/classes/${id}/core_tasks`,
     classUnits: (id) => `/student/classes/${id}/units`,
     classOverview: (id) => `/student/classes/${id}`,
-    timetable: '/student/timetable',
+    timetable: '/student/timetables',
+    weeklyTimetable: '/student/timetables/weekly',
     attendance: '/student/attendance',
   },
   features: {

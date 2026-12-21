@@ -152,7 +152,7 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         return sendJson(res, 200, {
           ok: true,
           app: 'ManageBac+ Local Server',
-          version: '0.5.0',
+          version: '0.5.3',
           source: st.dataset.source,
           courseCount: (st.dataset.courses || []).length,
           taskCount: (st.dataset.tasks || []).length,

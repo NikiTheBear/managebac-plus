@@ -36,7 +36,7 @@ async function refresh() {
   pill.className = `pill ${online ? 'online' : 'offline'}`;
 
   const last = res?.local?.mbp_last_result || {};
-  const report = res?.local?.mbp_last_sync_report || last.syncReport || null;
+  const report = res?.health?.lastSyncReport || res?.local?.mbp_last_sync_report || last.lastSyncReport || null;
   const totalCourses = res?.health?.courseCount ?? report?.totalCourses ?? last.courseCount ?? 0;
 
   const isNone = res?.health?.weightingMode === 'none';
@@ -57,6 +57,11 @@ async function refresh() {
     const totCnt = report.totalCourses ?? totalCourses;
     const taskCnt = report.totalTasks ?? last.taskCount ?? 0;
     const parts = [`含分类均分 ${catCnt}/${totCnt} 科`, `${taskCnt} 个任务`];
+    if (report.timetable) {
+      const tt = report.timetable;
+      parts.push(tt.source === 'manual' ? '使用手动课表' : tt.lessons
+        ? `课表 ${tt.days} 天 / ${tt.lessons} 节` : '尚无课表');
+    }
     const m = modeLabel(report.mode);
     if (m) parts.push(m);
     const t = formatSyncTime(report.syncedAt || res?.local?.mbp_last_sync_at);
@@ -93,6 +98,28 @@ document.getElementById('auto-sync-interval')?.addEventListener('change', async 
   await send({ type: 'SET_AUTO_SYNC', intervalSeconds: secs });
   const label = secs < 60 ? `${secs} 秒` : `${Math.round(secs / 60)} 分钟`;
   showMsg(`自动同步周期已设为每 ${label}`);
+});
+
+document.getElementById('btn-sync').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  btn.textContent = '同步中…';
+  showMsg('正在读取全部课程和课表，可关闭弹窗。');
+  try {
+    const result = await send({ type: 'TRIGGER_SYNC' });
+    await refresh();
+    if (!result.ok) {
+      showMsg(result.hint || (result.reason === 'server_offline'
+        ? '未连接本地服务，请启动工作台后重试。' : '同步未完成，请刷新 ManageBac 页面后重试。'));
+      return;
+    }
+    const warnings = result.syncReport?.warnings || [];
+    showMsg(warnings.length ? `同步有 ${warnings.length} 条提醒。${warnings[0]}`
+      : `已同步 ${result.courseCount} 门课程，${result.taskCount} 个任务。`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '同步全部课程和课表';
+  }
 });
 
 document.getElementById('btn-open').addEventListener('click', () => {

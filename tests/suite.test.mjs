@@ -348,7 +348,7 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
 
     const h = await (await fetch(`${base}/api/health`)).json();
     assert.equal(h.ok, true);
-    assert.equal(h.version, '0.5.0');
+    assert.equal(h.version, JSON.parse(fs.readFileSync('extension/manifest.json', 'utf8')).version);
     assert.equal(h.source, 'empty');
 
     const initSt = await (await fetch(`${base}/api/state`)).json();
@@ -507,19 +507,23 @@ test('v0.4.0 parser: spaceless Dec21/Sep30 badges, skips Submit Coursework, keep
   });
   const mockDoc = makeNode({ tag: 'BODY', children: [card1, cardDup] });
 
+  // 任务徽章使用学校所在的本地日历日。当地 23:59 转成 UTC 后可能已经是次日。
+  class BadgeDate extends Date {
+    static now() { return new Date(2026, 11, 21, 10).getTime(); }
+    constructor(...args) { super(...(args.length ? args : [BadgeDate.now()])); }
+  }
   const ctx = {
-    console, URL, Date, RegExp, Map, Set, Array, Object, String, Number, Math, JSON,
+    console, URL, Date: BadgeDate, RegExp, Map, Set, Array, Object, String, Number, Math, JSON,
     location: { origin: 'https://bnds.managebac.cn', pathname: '/student/classes/10000101/core_tasks', href: 'https://bnds.managebac.cn/student/classes/10000101/core_tasks', hash: '' },
     document: mockDoc,
     chrome: { runtime: { onMessage: { addListener: () => {} }, sendMessage: () => {} } },
   };
   vm.runInNewContext(scriptSrc, ctx);
 
-  // Use a fixed Date subclass isn't needed for basic format check
   const dec21 = ctx.__parseBadge('Dec21');
   const sep30 = ctx.__parseBadge('Sep30');
-  assert.ok(dec21 && dec21.includes('-12-21'));
-  assert.ok(sep30 && sep30.includes('-09-30'));
+  assert.equal(toLocalDayKey(dec21), '2026-12-21');
+  assert.equal(toLocalDayKey(sep30), '2026-09-30');
   assert.equal(ctx.__parseBadge('Dec99'), null);
 
   const tasks = ctx.__parseTasks(mockDoc, 'https://bnds.managebac.cn', '10000101');
@@ -527,7 +531,7 @@ test('v0.4.0 parser: spaceless Dec21/Sep30 badges, skips Submit Coursework, keep
   assert.equal(tasks[0].title, 'Unit Quiz 4');
   assert.equal(tasks[0].categoryName, 'Quizzes');
   assert.equal(tasks[0].status, 'upcoming');
-  assert.ok(tasks[0].dueDate && tasks[0].dueDate.includes('-12-25'));
+  assert.equal(toLocalDayKey(tasks[0].dueDate), '2026-12-25');
 });
 
 test('v0.4.0 LocalStore: daily snapshot dedupe, unweighted unification & self-healing', () => {

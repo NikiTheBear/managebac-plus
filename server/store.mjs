@@ -8,7 +8,7 @@ import { diffSnapshots } from '../shared/diff.js';
 import { evaluatePortfolio, isRulesConfigured, toNum } from '../shared/grading.js';
 import { parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
-import { parseRichTimetableSlot } from '../shared/schedule.js';
+import { parseRichTimetableSlot, slotsForWeek, timetableItemKey } from '../shared/timetable.js';
 
 const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
 
@@ -209,26 +209,20 @@ function normalizeTimetable(tt, bellSchedule = []) {
   const rawSlots = Array.isArray(raw.slots) ? raw.slots : [];
   const rawDated = Array.isArray(raw.datedEvents) ? raw.datedEvents : [];
 
-  const healAndDedupe = (items, keyFn) => {
+  const healAndDedupe = (items) => {
     const seen = new Map();
     for (const item of items) {
       if (!item || typeof item !== 'object') continue;
       const healed = parseRichTimetableSlot(item, bellSchedule);
       if (isGarbageTimetableItem(healed)) continue;
-      const key = keyFn(healed);
+      const key = timetableItemKey(healed);
       if (!seen.has(key)) seen.set(key, healed);
     }
     return Array.from(seen.values());
   };
 
-  const slots = healAndDedupe(
-    rawSlots,
-    (s) => `${s.weekday ?? ''}|${s.start || ''}|${String(s.courseName || '').toLowerCase()}`,
-  );
-  const datedEvents = healAndDedupe(
-    rawDated,
-    (e) => `${e.date || ''}|${e.start || ''}|${String(e.courseName || '').toLowerCase()}`,
-  );
+  const slots = healAndDedupe(rawSlots);
+  const datedEvents = healAndDedupe(rawDated).filter((e) => e.date && toLocalDayKey(e.date) === e.date);
   const mode = datedEvents.length === 0
     ? 'weekly'
     : (raw.mode === 'dated' || raw.mode === 'weekly' ? raw.mode : 'dated');
@@ -251,6 +245,55 @@ function normalizeTimetable(tt, bellSchedule = []) {
     normalized.stats = raw.stats;
   }
   return normalized;
+}
+
+function mergeSyncedTimetable(previous, payload, courses, bellSchedule, nowIso) {
+  if (previous?.source === 'manual') return previous;
+  const partial = payload.syncReport?.mode === 'current_page';
+  let incoming = normalizeTimetable(payload.timetable, bellSchedule);
+  if (!incoming.datedEvents.length && !incoming.slots.length && typeof payload.timetableIcs === 'string') {
+    try {
+      incoming = normalizeTimetable(parseIcsToTimetable(payload.timetableIcs, courses), bellSchedule);
+    } catch {
+      return previous;
+    }
+  }
+  if (!incoming.datedEvents.length && !incoming.slots.length) return previous;
+  const prev = normalizeTimetable(previous, bellSchedule);
+  if (partial && prev.source === 'ics') return previous;
+  incoming.updatedAt ||= nowIso;
+  if (!incoming.datedEvents.length) {
+    if (partial && (prev.datedEvents.length || prev.slots.length > incoming.slots.length)) return previous;
+    // 旧采集器误把首页日历当成无时间、无课程编号的周课表。
+    if (prev.datedEvents.length && !incoming.slots.some((s) => s.start || s.courseId)) return previous;
+    return incoming;
+  }
+
+  // 完整周表按其列出的日期更新，包括调课、停课。片段只更新对应时段。
+  const covered = new Set((!partial && Array.isArray(incoming.coveredDates) ? incoming.coveredDates : [])
+    .filter((date) => date && date === toLocalDayKey(date)));
+  const oldDates = Array.isArray(prev.coveredDates) ? prev.coveredDates : [];
+  const timeKey = (e) => `${e.date}|${e.start || e.period || e.courseName}`;
+  if (partial) {
+    const byTime = new Map(prev.datedEvents.map((e) => [timeKey(e), e]));
+    for (const event of incoming.datedEvents) {
+      const old = byTime.get(timeKey(event));
+      if (!old || old.courseName !== event.courseName
+        || (event.courseId && old.courseId && event.courseId !== old.courseId)
+        || (event.courseCode && old.courseCode && event.courseCode !== old.courseCode)) continue;
+      for (const key of ['courseId', 'courseCode', 'teacher', 'room', 'end', 'dayLabel']) {
+        if (!event[key] && old[key]) event[key] = old[key];
+      }
+    }
+  }
+  const times = new Set(incoming.datedEvents.map(timeKey));
+  const keep = prev.datedEvents.filter((e) => !covered.has(e.date) && !times.has(timeKey(e)));
+  const datedEvents = [...keep, ...incoming.datedEvents]
+    .sort((a, b) => a.date.localeCompare(b.date) || (a.start || '').localeCompare(b.start || ''));
+  return {
+    ...incoming, mode: 'dated', datedEvents, slots: slotsForWeek(datedEvents),
+    coveredDates: [...new Set([...oldDates, ...covered])].sort(),
+  };
 }
 
 function weekdayFromDateKey(dateKey) {
@@ -338,19 +381,8 @@ function healCoursesAndExcludePatterns(db) {
     const label = `${course.name || ''} ${course.rawName || ''}`.trim();
     const matchesName = NON_ACADEMIC_COURSE_RE.test(label);
 
-    const hasOverall = nullableNum(course.overallPercent) !== null;
-    const cs = course.completionStats;
-    const hasCompletion = Boolean(cs && typeof cs === 'object' && (
-      (nullableNum(cs.total) || 0) > 0
-      || (nullableNum(cs.submitted) || 0) > 0
-      || (nullableNum(cs.late) || 0) > 0
-      || (nullableNum(cs.pending) || 0) > 0
-    ));
-    const cats = Array.isArray(course.categories) ? course.categories : [];
-    const hasCatAvg = cats.some((cat) => nullableNum(cat?.average) !== null);
-    const isEmptyMetrics = !hasOverall && !hasCompletion && !hasCatAvg;
-
-    if (matchesName || isEmptyMetrics) {
+    // 侧栏快照没有成绩。旧版曾因此把所有课程永久标为非学术课程。
+    if (matchesName) {
       if (course.nonAcademic !== true) {
         course.nonAcademic = true;
         changed = true;
@@ -362,6 +394,13 @@ function healCoursesAndExcludePatterns(db) {
         changed = true;
         coursesChanged = true;
       }
+    } else if (course.nonAcademic === true) {
+      delete course.nonAcademic;
+      const profile = getProfileById(db.settings?.profileId || DEFAULT_PROFILE_ID);
+      // 用户的逐科选择保存在 courseOverrides，优先级高于这里的默认值。
+      course.includeInGpa = profile.classifyCourse?.(course.rawName || course.name)?.includeInGpa ?? true;
+      changed = true;
+      coursesChanged = true;
     }
   }
 
@@ -985,7 +1024,7 @@ export class LocalStore {
         syncedAt: nowIso,
         courses: [],
         tasks: [],
-        timetable: normalizeTimetable(null),
+        timetable: this.db.dataset.source === 'empty' ? this.db.dataset.timetable : normalizeTimetable(null),
         attendance: { overallRate: null, present: 0, absent: 0, late: 0, excused: 0, byCourse: [] },
       }
       : deepClone(this.db.dataset);
@@ -1000,20 +1039,23 @@ export class LocalStore {
     if (payload.semester) next.semester = payload.semester;
 
     // 合并课程（保留已有 categories / overallPercent，除非新数据非空）
-    const courseMap = new Map((next.courses || []).map((c) => [c.id, c]));
+    const courseMap = new Map((next.courses || []).map((c) => [String(c.id), c]));
     for (const c of payload.courses || []) {
       if (!c?.id) continue;
-      const old = courseMap.get(c.id);
+      const id = String(c.id);
+      const old = courseMap.get(id);
       if (!old) {
-        courseMap.set(c.id, c);
+        courseMap.set(id, { ...c, id });
       } else {
-        courseMap.set(c.id, {
+        const useOldLabel = old.code && !c.code && old.rawName;
+        courseMap.set(id, {
           ...old,
           ...c,
-          name: c.name || old.name,
-          rawName: c.rawName || old.rawName,
+          id,
+          name: useOldLabel ? old.name : c.name || old.name,
+          rawName: useOldLabel ? old.rawName : c.rawName || old.rawName,
           code: c.code || old.code,
-          track: c.track || old.track,
+          track: useOldLabel ? old.track : c.track || old.track,
           overallPercent: c.overallPercent !== null && c.overallPercent !== undefined ? c.overallPercent : old.overallPercent,
           overallLetter: c.overallLetter || old.overallLetter,
           categories: Array.isArray(c.categories) && c.categories.length > 0 ? c.categories : (old.categories || []),
@@ -1034,6 +1076,8 @@ export class LocalStore {
         const merged = {
           ...old,
           ...t,
+          courseName: t.courseName || old.courseName,
+          courseId: t.courseId || old.courseId,
           dueDate: t.dueDate || old.dueDate,
           categoryName: t.categoryName || old.categoryName,
           typeTag: t.typeTag || old.typeTag,
@@ -1065,35 +1109,7 @@ export class LocalStore {
     }
     next.tasks = Array.from(taskMap.values());
 
-    const hasManualTimetable = next.timetable?.source === 'manual';
-    if (!hasManualTimetable) {
-      if (typeof payload.timetableIcs === 'string' && payload.timetableIcs.includes('BEGIN:VEVENT')) {
-        try {
-          const parsedTt = parseIcsToTimetable(payload.timetableIcs, next.courses);
-          if ((parsedTt?.datedEvents?.length > 0) || (parsedTt?.slots?.length > 0)) {
-            const candidateTt = normalizeTimetable({
-              ...parsedTt,
-              source: parsedTt.source || 'ics',
-              updatedAt: parsedTt.updatedAt || nowIso,
-            }, this.db.settings?.bellSchedule);
-            if (candidateTt.datedEvents.length > 0 || candidateTt.slots.length > 0) {
-              next.timetable = candidateTt;
-            }
-          }
-        } catch {
-          // 忽略异常 ICS，避免影响成绩与作业同步
-        }
-      } else if (payload.timetable && ((payload.timetable.datedEvents?.length > 0) || (payload.timetable.slots?.length > 0))) {
-        const candidateTt = normalizeTimetable({
-          ...payload.timetable,
-          source: payload.timetable.source || 'sync',
-          updatedAt: payload.timetable.updatedAt || nowIso,
-        }, this.db.settings?.bellSchedule);
-        if (candidateTt.datedEvents.length > 0 || candidateTt.slots.length > 0) {
-          next.timetable = candidateTt;
-        }
-      }
-    }
+    next.timetable = mergeSyncedTimetable(next.timetable, payload, next.courses, this.db.settings.bellSchedule, nowIso);
     if (payload.attendance && (payload.attendance.overallRate !== null || payload.attendance.present > 0 || payload.attendance.byCourse?.length > 0)) {
       next.attendance = payload.attendance;
     }
@@ -1118,8 +1134,12 @@ export class LocalStore {
     }
     this.db.dataset = next;
 
-    // 保存真实同步报告（lastSyncReport）
-    if (payload.syncReport && typeof payload.syncReport === 'object') {
+    // 导航推送只含当前页，不能把全量采集诊断改成“其余科目均未读取”。
+    const preserveReport = !isSwitchingFromNonLive && payload.syncReport?.mode === 'current_page'
+      && ['fetch', 'background_tab'].includes(this.db.lastSyncReport?.mode);
+    if (preserveReport) {
+      this.db.lastSyncReport.lastPageUpdate = nowIso;
+    } else if (payload.syncReport && typeof payload.syncReport === 'object') {
       this.db.lastSyncReport = {
         ...payload.syncReport,
         syncedAt: payload.syncReport.syncedAt || nowIso,
@@ -1144,6 +1164,14 @@ export class LocalStore {
         })),
       };
     }
+
+    const tt = next.timetable;
+    const entries = tt.datedEvents.length ? tt.datedEvents : tt.slots;
+    this.db.lastSyncReport.timetable = {
+      source: tt.source, mode: tt.mode, updatedAt: tt.updatedAt,
+      days: new Set(entries.map((e) => e.date || e.weekday)).size,
+      lessons: entries.filter((e) => e.start || e.period).length,
+    };
 
     // 写入历史 GPA / 课程分数快照（按本地自然日去重，每个本地日期最多保留 1 条最新快照）
     const portfolio = evaluatePortfolio(next.courses, this.db.settings, {});

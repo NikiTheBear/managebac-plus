@@ -216,11 +216,11 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
 export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {
   if (!task) return 'later';
   if (localDoneMap?.[task.id] || task.status === 'graded') return 'done';
-  if (task.status === 'missing') return 'overdue';
-
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
   const dueMs = parseDueMs(task.dueDate);
   const hasDueDate = Number.isFinite(dueMs);
+  // 上传入口会在截止前显示 Not submitted。以有效截止时间区分待交和逾期。
+  if (task.status === 'missing' && (!hasDueDate || dueMs <= nowMs)) return 'overdue';
 
   if (task.status === 'submitted' && !(hasDueDate && dueMs > nowMs && isNotAssessed(task))) {
     return 'done';

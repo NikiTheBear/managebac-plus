@@ -1,6 +1,6 @@
 {
   "name": "managebac-plus",
-  "version": "0.5.0",
+  "version": "0.5.3",
   "description": "ManageBac+ — Modular browser collector extension + dedicated local web dashboard with multi-profile support (BNDS AP New UI first).",
   "type": "module",
   "scripts": {
