@@ -12,6 +12,7 @@
   ],
   "host_permissions": [
     "https://*.managebac.cn/*",
+    "https://*.managebac.com/*",
     "http://127.0.0.1:4321/*",
     "http://localhost:4321/*"
   ],
@@ -38,7 +39,8 @@
   "content_scripts": [
     {
       "matches": [
-        "https://*.managebac.cn/*"
+        "https://*.managebac.cn/*",
+        "https://*.managebac.com/*"
       ],
       "js": [
         "content.js"

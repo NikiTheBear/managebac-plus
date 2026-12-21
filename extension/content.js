@@ -2,6 +2,69 @@
 (() => {
 'use strict';
 
+// The collector can identify explicit programme markers without knowing the
+// student's settings. The workbench supplies the fallback for unmarked names.
+const TRACK_LABELS = {
+  ap: 'AP', preap: 'PreAP', dd: 'DD', cncc: 'CNCC',
+  alevel: 'A-Level', as: 'AS', igcse: 'IGCSE',
+  ib_hl: 'IB HL', ib_sl: 'IB SL', ib_dp: 'IB DP', ib_core: 'IB 核心',
+};
+function classifyCourse(rawName = '', profileId = '', knownCode = '') {
+  const clean = String(rawName || '').replace(/\s+/g, ' ').trim();
+  const codePattern = /\s*[-–—]\s*((?:[A-Z]{2,8}|A2)\d+[A-Z0-9]*)\b/i;
+  const gradePattern = /\s*\((?:Grade|Year)\s*(\d+)\)/i;
+  const code = (clean.match(codePattern)?.[1] || String(knownCode || '')).toUpperCase();
+  const grade = clean.match(gradePattern)?.[1];
+  const displayName = clean.replace(codePattern, '').replace(gradePattern, '')
+    .replace(/^([A-Za-z]+)\s+\1\s+/i, '$1 ').trim() || clean;
+  const name = displayName.replace(/[‐‑–—]/g, '-').replace(/_/g, ' ');
+  const ibCode = /^(?:IB|DP|HL|SL)/.test(code);
+  let track;
+  if (/\b(?:TOK|CAS|EE|Theory of Knowledge|Extended Essay|Creativity,? Action,? (?:and )?Service|Creativity,? Activity,? (?:and )?Service)\b|知识论|拓展论文/i.test(name)
+    || (ibCode && /(?:TOK|CAS|EE)\d*$/.test(code))) {
+    track = 'ib_core';
+  } else if (/\b(?:(?:IBDP|IB|DP)[ -]?)?(?:HL[12]?|Higher Level)\b/i.test(name) || (ibCode && /HL/.test(code))) {
+    track = 'ib_hl';
+  } else if (/\b(?:(?:IBDP|IB|DP)[ -]?)?(?:SL[12]?|Standard Level)\b/i.test(name) || (ibCode && /SL/.test(code))) {
+    track = 'ib_sl';
+  } else if (/\b(?:IB(?:[ -]?DP)?|DP)(?:[12]|1[012])?\b/i.test(name) || ibCode) {
+    track = 'ib_dp';
+  } else if (/\b(?:I?GCSE|IG)\b/i.test(name) || /^(?:I?GCSE|IG)/.test(code)) {
+    track = 'igcse';
+  } else if (/\b(?:I?AS[ -]?Level|IAS)\b/i.test(name) || /\bAS(?:1[012])?\b(?!\s+(?:A|AN|THE)\b)/.test(name)
+    || /^(?:IAS|AS)\d/.test(code)) {
+    track = 'as';
+  } else if (/\b(?:I?A[ -]?Levels?|IAL|AL(?:1[012])?|A2)\b/i.test(name) || /^(?:IAL|AL|A2)/.test(code)) {
+    track = 'alevel';
+  } else if (/\bPre[- ]?AP\b/i.test(name)) {
+    track = 'preap';
+  } else if (/^AP/.test(code) || /\bAP\b/i.test(name)) {
+    track = 'ap';
+  } else if (/^DD/.test(code)) {
+    track = 'dd';
+  } else if (/^CNCC/.test(code)) {
+    track = 'cncc';
+  }
+  const explicit = Boolean(track);
+  track ||= profileId === 'ibdp-newui' ? 'ib_dp' : profileId === 'alevel-classic' ? 'alevel' : 'cncc';
+  return {
+    displayName, code, gradeLevel: grade ? 'G' + grade : '',
+    track, trackLabel: TRACK_LABELS[track], explicit, defaultBonus: 0,
+    includeInGpa: track !== 'ib_core' && !/\bPE\b|Physical Education|体育|Self\s*Study|Grade\s*\d+\s*SS|Study\s*Hall/i.test(name),
+  };
+}
+function resolveCourse(course, profileId) {
+  const meta = classifyCourse(course.rawName || course.name, profileId, course.code);
+  // Earlier collectors sent CNCC for every unrecognised class. A fallback
+  // assigned by a previous programme must also follow a programme change.
+  const inferred = !meta.explicit && (!course.track || course.track === 'cncc' || course.trackInferred === true);
+  return { ...meta, track: meta.explicit || inferred ? meta.track : course.track, inferred };
+}
+function courseTrack(course, profileId) {
+  return resolveCourse(course, profileId).track;
+}
+
+
 /**
  * Profile: BNDS · AP / PreAP / CNCC (ManageBac New UI)
  * 面向北京十一学校国际部（bnds.managebac.cn）新版 My Workspace 布局定制。
@@ -192,64 +255,7 @@ const BNDS_AP_NEWUI_PROFILE = {
     mypCriteria: false,
     examsPlanner: true,
   },
-  /**
-   * 常见 BNDS 课程轨道分类与默认加权规则（均可在网页端随时修改）
-   */
-  classifyCourse(rawName = '') {
-    const clean = String(rawName || '').replace(/\s+/g, ' ').trim();
-    // 提取 "AP Chemistry 10 - AP00CHE01 (Grade 10)"
-    const codeMatch = /\s*-\s*([A-Z]{2,6}\d+[A-Z0-9]*)/i.exec(clean);
-    const gradeMatch = /\(Grade\s*(\d+)\)/i.exec(clean);
-    const code = codeMatch ? codeMatch[1].toUpperCase() : '';
-    const gradeLevel = gradeMatch ? `G${gradeMatch[1]}` : '';
-
-    // 去除重复前缀 "AP AP Chemistry 10" -> "AP Chemistry 10"
-    let displayName = clean
-      .replace(/\s*-\s*[A-Z]{2,6}\d+[A-Z0-9]*/i, '')
-      .replace(/\s*\(Grade\s*\d+\)\s*/i, '')
-      .replace(/^([A-Za-z]+)\s+\1\s+/i, '$1 ')
-      .trim();
-
-    if (!displayName) displayName = clean;
-
-    let track = 'cncc';
-    let trackLabel = 'CNCC';
-    let defaultBonus = 0;
-    let includeInGpa = true;
-
-    if (/Pre[- ]?AP/i.test(displayName)) {
-      track = 'preap';
-      trackLabel = 'PreAP';
-      defaultBonus = 0;
-    } else if (/^AP/i.test(code) || /\bAP\s+/i.test(displayName)) {
-      track = 'ap';
-      trackLabel = 'AP';
-      defaultBonus = 0;
-    } else if (/^DD/i.test(code)) {
-      track = 'dd';
-      trackLabel = 'DD';
-      defaultBonus = 0;
-    } else if (/^CNCC/i.test(code)) {
-      track = 'cncc';
-      trackLabel = 'CNCC';
-      defaultBonus = 0;
-    }
-
-    // 体育与自习课默认保留显示但标记为可一键切换是否进 GPA
-    if (/\bPE\b|Physical Education|体育|Self\s*Study|Grade\s*\d+\s*SS|Study\s*Hall/i.test(displayName)) {
-      includeInGpa = false;
-    }
-
-    return {
-      displayName,
-      code,
-      gradeLevel,
-      track,
-      trackLabel,
-      defaultBonus,
-      includeInGpa,
-    };
-  },
+  classifyCourse: (name) => classifyCourse(name, 'bnds-ap-newui'),
   /**
    * 默认 GPA 规则（BNDS 4.3 参考模板，用户可在「设置」中切换预设或按官方手册逐格编辑）
    */
@@ -307,8 +313,8 @@ function slotsForWeek(events, reference = new Date()) {
 const TIME_RANGE_RE = /(\d{1,2}):(\d{2})(?:\s*(am|pm))?\s*(?:[-–—~]|\bto\b)\s*(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i;
 const TIME_RANGE_STRIP_RE = /(\d{1,2}:\d{2}(?:\s*(?:am|pm))?\s*(?:[-–—~]|\bto\b)\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?)(?:\s+\d(?=\s+\S))?/gi;
 // "Grade 10 SS - SS001 Grade 10" 的第一个 Grade 属于课名。
-const GRADE_MARKER_RE = /\(\s*Grade\s*\d+\s*\)|\bGrade\s*\d+\b(?!\s+SS\b)/i;
-const COURSE_CODE_RE = /\s*[-–—]\s*([A-Z]{2,6}\d+[A-Z0-9]*)\b/i;
+const GRADE_MARKER_RE = /\(\s*(?:Grade|Year)\s*\d+\s*\)|\bGrade\s*\d+\b(?!\s+SS\b)/i;
+const COURSE_CODE_RE = /\s*[-–—]\s*((?:[A-Z]{2,8}|A2)\d+[A-Z0-9]*)\b/i;
 const NAMED_ROOM_RE = /\b((?:\d+(?:st|nd|rd|th)\s+Floor\s+)?(?:Reading\s+Room|Library|Gym(?:nasium)?|Lab(?:\s+[A-Za-z0-9-]+)?|Room\s+[A-Za-z0-9-]+|Studio(?:\s+[A-Za-z0-9-]+)?|Auditorium|Hall(?:\s+[A-Za-z0-9-]+)?|Field|Court|Theater|Theatre|Pool|Commons|Lounge|Cafeteria|Track))\s*$/i;
 const NUM_ROOM_RE = /(?:^|\s+|,\s*)([A-Za-z]?\d{2,4}[A-Za-z]?)\s*$/;
 const NON_CLASS_MARKER_RE = /^(?:morning\s+)?(?:assembly|homeroom|advisory|tutor|registration|check[\s-]*in)$/i;
@@ -591,7 +597,7 @@ async function collectMessageLists(urls, origin, silent) {
 
 /**
  * ManageBac+ New UI 采集脚本（由 scripts/build.mjs 打包为 extension/content.js）
- * 专门针对 bnds.managebac.cn My Workspace 新版布局与右侧 Task Category Averages 面板。
+ * 读取学生工作区的 AP、A-Level 和 IB DP 课程及课程总评。
  * 支持：table + 非 table flex/grid 行解析、turbo-frame / 内嵌 JSON 发现、
  * 任务分类权重匹配 / 提交类型 / 摘要 / 区块提示、多布局与 ICS 课表探测、
  * SPA/Turbo 实时导航自动增量同步、后台标签页补全响应、教师评语采集与脱敏 DOM 诊断。
@@ -629,16 +635,25 @@ function extractTaskId(href) {
 }
 
 function parseMarkAndPercent(raw) {
-  const s = clean(raw);
+  const s = clean(raw).replace(/＊/g, '*');
   if (!s || s === '-' || s === '–' || s === '—' || /^n\/a$/i.test(s) || /^no\s+(?:mark|grade|score)/i.test(s)) {
     return { letter: '', percent: null };
   }
   const pctMatch = /(\d+(?:\.\d+)?)\s*%/.exec(s);
-  const letterMatch = /(?:^|[\s(])([A-F][+-]?|A\*|U)(?=$|[\s),:])/.exec(s);
+  const letterMatch = /^(?:(?:Grade|Mark)\s*:?\s*|\d+(?:\.\d+)?\s*%\s*)?\(?\s*(A\*|[A-F][+-]?|U)(?=$|[\s(),:])/i.exec(s);
+  const level = /^(?:(?:IB\s+)?(?:Grade|Level)\s*:?\s*)?([1-7])(?:\s*\/\s*7)?(?:(?:\s+|\s*\()\d+(?:\.\d+)?\s*%\)?)?$/i.exec(s);
   return {
-    letter: letterMatch ? letterMatch[1].toUpperCase() : '',
+    letter: letterMatch ? letterMatch[1].toUpperCase() : level?.[1] || '',
     percent: pctMatch ? Number(pctMatch[1]) : null,
   };
+}
+
+function hasOverall(result) {
+  return result.overallPercent != null || Boolean(result.overallLetter);
+}
+
+function gradeDataScore(result) {
+  return result.categories.length * 10 + (result.overallPercent != null ? 5 : 0) + (result.overallLetter ? 3 : 0);
 }
 
 function parseFractionScore(raw) {
@@ -792,7 +807,7 @@ function studentUrl(raw, origin, base = origin) {
 }
 
 function makeCourse(id, rawName, origin) {
-  const meta = BNDS_AP_NEWUI_PROFILE.classifyCourse(rawName);
+  const meta = classifyCourse(rawName);
   return {
     id, rawName, name: meta.displayName, code: meta.code, gradeLevel: meta.gradeLevel,
     track: meta.track, defaultBonus: meta.defaultBonus, includeInGpa: meta.includeInGpa,
@@ -808,8 +823,11 @@ function mergeCourseList(map, courses) {
       map.set(course.id, course);
       continue;
     }
+    // Keep a directly linked task list even if another link has a fuller name.
+    if (/\/(?:tasks|assessments)$/.test(course.url)) prev.url = course.url;
     // 补全课程名称、编号，不让空白的导航链接覆盖当前页已加载的成绩。
-    const quality = (c) => (c.code ? 4 : 0) + (c.gradeLevel ? 2 : 0) + (/[.…]{2,}|…/.test(c.rawName) ? 0 : 1);
+    const quality = (c) => (c.code ? 4 : 0) + (c.gradeLevel ? 2 : 0) + (/[.…]{2,}|…/.test(c.rawName) ? 0 : 1)
+      + (['ib_hl', 'ib_sl', 'ib_core', 'alevel', 'as', 'igcse'].includes(c.track) ? 1 : 0);
     if (quality(course) > quality(prev)) {
       Object.assign(prev, {
         name: course.name, rawName: course.rawName, code: course.code, gradeLevel: course.gradeLevel,
@@ -823,11 +841,13 @@ function mergeCourseList(map, courses) {
 function parseSidebarClasses(doc, origin, pageUrl = location.href) {
   const map = new Map();
   const catalog = /\/student\/classes\/(?:all|browse|search|archived)\b/i.test(pageUrl || '');
-  const add = (id, name) => {
+  const add = (id, name, taskList = '') => {
     const rawName = clean(name).replace(/(\(Grade\s*)…\s*(\d+\))/i, '$1$2');
     if (!/^\d+$/.test(id) || rawName.length < 2 || rawName.length > 140) return;
     if (/^(?:\d+|classes|overview|tasks(?: & deadlines)?|units|calendar|more|view all|(?:class )?stream|members|files|discussions|grades|assignments|resources|browse all classes|课程|概览|任务|作业|日历|更多)$/i.test(rawName)) return;
-    mergeCourseList(map, [makeCourse(id, rawName, origin)]);
+    const course = makeCourse(id, rawName, origin);
+    if (taskList) course.url = origin + '/student/classes/' + id + '/' + taskList;
+    mergeCourseList(map, [course]);
   };
   for (const a of doc.querySelectorAll('a[href*="/student/classes/"], [data-class-id][data-class-name]')) {
     if (catalog && !a.closest?.('nav, aside, #menu, [role="navigation"], .sidebar')) continue;
@@ -838,13 +858,13 @@ function parseSidebarClasses(doc, origin, pageUrl = location.href) {
       continue;
     }
     const url = studentUrl(href, origin);
-    const match = /^\/student\/classes\/(\d+)(?:\/(?:core_tasks|tasks|overview|stream|units|calendar|members|files|discussions|grades))?\/?$/i.exec(url?.pathname || '');
+    const match = /^\/student\/classes\/(\d+)(?:\/(?:(tasks|assessments)|core_tasks|overview|stream|units|calendar|members|files|discussions|grades))?\/?$/i.exec(url?.pathname || '');
     if (!match) continue;
     const label = a.getAttribute('data-class-name') || getFullLabel(a);
-    add(match[1], label);
+    add(match[1], label, match[2]?.toLowerCase());
   }
   const currentId = extractClassId(pageUrl);
-  if (currentId && !map.has(currentId)) {
+  if (currentId && !extractTaskId(pageUrl) && !map.has(currentId)) {
     const heading = doc.querySelector('[data-class-name], .class-name, .course-name, main h1, #main-content h1');
     add(currentId, heading?.getAttribute('data-class-name') || getFullLabel(heading));
   }
@@ -875,7 +895,7 @@ function isMarkOrDashText(raw) {
   if (/\d+(?:\.\d+)?\s*%/.test(text)) return true;
   if (isStandaloneDash(text)) return true;
   if (/^n\/a$/i.test(text)) return true;
-  if (/^(?:[A-F][+-]?|A\*|U)$/i.test(text)) return true;
+  if (/^(?:[A-F][+-]?|A[*＊]|U|[1-7](?:\s*\/\s*7)?)$/i.test(text)) return true;
   return false;
 }
 
@@ -957,7 +977,7 @@ function parseCategoryRowEntry(row) {
 
   const mark = parseMarkAndPercent(rightText);
 
-  if (/^overall\b/i.test(leftText)) {
+  if (/^(?:overall(?:\s+(?:grade|mark|average|score))?|course grade|总评|总成绩)\s*[:：]?$/i.test(leftText)) {
     if (mark.percent === null && !mark.letter && !isStandaloneDash(rightText)) return null;
     return {
       kind: 'overall',
@@ -983,7 +1003,7 @@ function parseCategoryRowEntry(row) {
   if (name.length < 2 || name.length > 100) return null;
 
   // 非 table 情况下过滤掉明显属于任务完成统计的纯状态标签或纯等级字母（如拆分的 ["A+", "98%"]）
-  if (!isTableRow && weight === null && /^(submitted|pending|late|missing|unsubmitted|completed|not assessed|[A-F][+-]?|A\*|U)$/i.test(name)) {
+  if (!isTableRow && weight === null && /^(submitted|pending|late|missing|unsubmitted|completed|not assessed|[A-F][+-]?|A\*|U|[1-7])$/i.test(name)) {
     return null;
   }
   // 非 table 行若左列无权重且右列既无百分比也非字母等级（仅 "-"），仍允许作为无权重分类（若名字像正常分类词）
@@ -1108,7 +1128,7 @@ function locateCategoryContainer(doc) {
       const txt = clean(container.textContent);
       const parsed = extractEntriesFromContainer(container);
       const hasMarker = /\boverall\b/i.test(txt) || /category\s*\(\s*weight\s*\)/i.test(txt);
-      const score = parsed.categories.length * 10 + (parsed.overallPercent !== null ? 5 : 0);
+      const score = gradeDataScore(parsed);
 
       if (score > 0 && (!bestMatch || score > bestMatch.score)) {
         bestMatch = { heading, container, parsed, score };
@@ -1141,7 +1161,7 @@ function locateCategoryContainer(doc) {
 
   for (const block of blocks.slice(0, 4)) {
     const parsed = extractEntriesFromContainer(block);
-    if (parsed.categories.length > 0 || parsed.overallPercent !== null) {
+    if (parsed.categories.length > 0 || hasOverall(parsed)) {
       return { heading: null, container: block, parsed };
     }
   }
@@ -1154,6 +1174,28 @@ function locateCategoryContainer(doc) {
  */
 function parseTaskCategoryAverages(doc) {
   const { parsed } = locateCategoryContainer(doc);
+  // Some class pages expose only an overall grade, outside the category table.
+  // Require a course-level label so individual assignment marks cannot leak in.
+  if (!parsed.overallLetter) {
+    const rows = doc.querySelectorAll('[data-overall-grade], .overall-grade, tr, [role="row"], dt, li, div, p, span');
+    for (const row of rows) {
+      if (row.closest?.('.task-card, [data-task-id], [data-assessment-id], .task-details, .task-description')) continue;
+      const label = clean(row.textContent);
+      const adjacentGrade = /^(?:overall(?: grade)?|course grade|总评|总成绩)\s*[:：]?$/i.test(label)
+        ? clean(row.nextElementSibling?.textContent) : '';
+      const value = row.getAttribute?.('data-overall-grade')
+        || (row.classList?.contains('overall-grade') && isMarkOrDashText(label) ? label.replace(/^overall(?: grade)?\s*[:：]?\s*/i, '') : '')
+        || (isMarkOrDashText(adjacentGrade) ? adjacentGrade : '')
+        || (label.length < 70 && /^(?:overall(?:\s+(?:grade|mark|average|score))?|course grade|总评|总成绩)\s*[:：]?\s*((?:[A-F][+-]?|A\*|A＊|U|[1-7](?:\s*\/\s*7)?)(?:\s*\(?\d+(?:\.\d+)?\s*%\)?)?|\d+(?:\.\d+)?\s*%)$/i.exec(label)?.[1]);
+      if (!value) continue;
+      const mark = parseMarkAndPercent(value);
+      parsed.overallPercent ??= mark.percent;
+      if (mark.letter) {
+        parsed.overallLetter = mark.letter;
+        break;
+      }
+    }
+  }
   return parsed;
 }
 
@@ -1173,7 +1215,7 @@ function extractCategoriesFromJsonData(root) {
     return null;
   };
 
-  const scan = (node, parentObj, depth) => {
+  const scan = (node, parentObj, depth, inList = false) => {
     if (!node || typeof node !== 'object' || depth > 8) return;
     if (visited) {
       if (visited.has(node)) return;
@@ -1222,7 +1264,7 @@ function extractCategoriesFromJsonData(root) {
                 name,
                 weight,
                 average: parsedScore.percent !== null && parsedScore.percent <= 150 ? parsedScore.percent : null,
-                letter: /^(?:[A-F][+-]?|A\*|U)$/.test(letter) ? letter : '',
+                letter: parseMarkAndPercent(letter).letter,
               },
             });
           }
@@ -1254,25 +1296,34 @@ function extractCategoriesFromJsonData(root) {
               }
             }
             if (!overallLetter) {
-              const lRaw = clean(parentObj.overall_letter ?? parentObj.overallLetter ?? parentObj.overall_grade ?? '');
-              if (/^(?:[A-F][+-]?|A\*|U)$/i.test(lRaw)) overallLetter = lRaw.toUpperCase();
+              const lRaw = parentObj.overall_letter ?? parentObj.overallLetter ?? parentObj.overall_grade ?? parentObj.overallGrade;
+              overallLetter = parseMarkAndPercent(lRaw).letter;
             }
           }
           const categories = Array.from(catMap.values());
-          const score = categories.length * 10 + (overallPercent !== null ? 5 : 0);
-          const bestScore = best.categories.length * 10 + (best.overallPercent !== null ? 5 : 0);
+          const score = gradeDataScore({ categories, overallPercent, overallLetter });
+          const bestScore = gradeDataScore(best);
           if (score > bestScore) {
             best = { overallLetter, overallPercent, categories };
           }
         }
       }
-      for (const item of node) scan(item, null, depth + 1);
+      for (const item of node) scan(item, null, depth + 1, true);
       return;
     }
 
+    // Only accept standalone grades in a single class payload, not a list of
+    // tasks or a directory containing other classes.
+    const taskData = 'due_date' in node || 'dueDate' in node || 'task_id' in node || 'taskId' in node || 'assessment_id' in node;
+    if (!inList && !taskData) {
+      const raw = node.overall_grade ?? node.overallGrade ?? node.overall_letter ?? node.overallLetter;
+      const mark = parseMarkAndPercent(raw);
+      best.overallLetter ||= mark.letter;
+      best.overallPercent ??= toNumberOrNull(node.overall_percent ?? node.overallPercent) ?? mark.percent;
+    }
     for (const key of Object.keys(node)) {
       const val = node[key];
-      if (val && typeof val === 'object') scan(val, node, depth + 1);
+      if (val && typeof val === 'object') scan(val, node, depth + 1, inList || taskData || /^(?:task|assignment|assessment)$/i.test(key));
     }
   };
 
@@ -1292,8 +1343,8 @@ function parseEmbeddedJsonCategories(doc) {
       return;
     }
     const found = extractCategoriesFromJsonData(parsed);
-    const score = found.categories.length * 10 + (found.overallPercent !== null ? 5 : 0);
-    const bestScore = best.categories.length * 10 + (best.overallPercent !== null ? 5 : 0);
+    const score = gradeDataScore(found);
+    const bestScore = gradeDataScore(best);
     if (score > bestScore) best = found;
   };
 
@@ -1340,7 +1391,7 @@ async function fetchTurboFrameCategoryAverages(doc, origin, baseUrl, courseId, c
       let sourceMethod = 'turbo_frame';
       if (parsed.categories.length === 0) {
         const jsonParsed = parseEmbeddedJsonCategories(frameDoc);
-        if (jsonParsed.categories.length > 0 || jsonParsed.overallPercent !== null) {
+        if (jsonParsed.categories.length > 0 || hasOverall(jsonParsed)) {
           parsed = {
             overallLetter: parsed.overallLetter || jsonParsed.overallLetter,
             overallPercent: parsed.overallPercent ?? jsonParsed.overallPercent,
@@ -1349,8 +1400,8 @@ async function fetchTurboFrameCategoryAverages(doc, origin, baseUrl, courseId, c
           sourceMethod = 'embedded_json';
         }
       }
-      const score = parsed.categories.length * 10 + (parsed.overallPercent !== null ? 5 : 0);
-      const bestScore = bestCat.categories.length * 10 + (bestCat.overallPercent !== null ? 5 : 0);
+      const score = gradeDataScore(parsed);
+      const bestScore = gradeDataScore(bestCat);
       if (score > bestScore) {
         bestCat = parsed;
         method = sourceMethod;
@@ -1359,7 +1410,7 @@ async function fetchTurboFrameCategoryAverages(doc, origin, baseUrl, courseId, c
       const activeCats = bestCat.categories.length > 0 ? bestCat.categories : courseCategories;
       const frameTasks = parseCoreTasks(frameDoc, origin, courseId, courseName, activeCats);
       if (frameTasks.length > 0) tasks = tasks.concat(frameTasks);
-      if (bestCat.categories.length > 0 && bestCat.overallPercent !== null) break;
+      if (bestCat.categories.length > 0 && hasOverall(bestCat)) break;
     } catch { /* ignore */ }
   }
 
@@ -1395,7 +1446,8 @@ const PURE_STATUS_LABEL_RE = /^(?:not\s+assessed(?:\s+yet)?|submitted|turned\s+i
 
 function taskRichness(t) {
   return (
-    (t.score !== null && t.score !== undefined ? 8 : 0)
+    (t.score != null || t.gradeLabel ? 8 : 0)
+    + (/^(summative|formative|generic)$/i.test(t.typeTag) ? 2 : 0)
     + (t.dueDate ? 4 : 0)
     + (t.teacherComment ? 2 : 0)
     + (t.categoryName ? 2 : 0)
@@ -1488,7 +1540,7 @@ function extractTaskDescription(container, title, teacherComment) {
     if (txt === title || (teacherComment && txt === teacherComment)) return true;
     if (DATE_BADGE_RE.test(txt) || NON_TASK_LINK_RE.test(txt) || PURE_STATUS_LABEL_RE.test(txt)) return true;
     if (/^(?:submitted|turned\s+in|due)\s+(?:on|at|by)?\b/i.test(txt) && txt.length <= 40) return true;
-    if (/^(?:summative|formative|homework|classwork|exam|quiz|lab)$/i.test(txt)) return true;
+    if (/^(?:summative|formative|generic|homework|classwork|exam|quiz|lab)$/i.test(txt)) return true;
     if (/^\d+(?:\.\d+)?\s*(?:\/\s*\d+(?:\.\d+)?|%)$/.test(txt)) return true;
     return false;
   };
@@ -1544,7 +1596,8 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
   const nowMs = Date.now();
   const nowDate = new Date(nowMs);
   const todayStartMs = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
-  const taskLinks = Array.from(doc.querySelectorAll('a[href*="/core_tasks/"], a[href*="/tasks/"]'));
+  const taskSelector = 'a[href*="/core_tasks/"], a[href*="/tasks/"], a[href*="/assessments/"]';
+  const taskLinks = Array.from(doc.querySelectorAll(taskSelector));
   for (const link of taskLinks) {
     const href = link.getAttribute('href') || '';
     const title = getFullLabel(link);
@@ -1553,7 +1606,7 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
 
     let card = link.parentElement;
     for (let i = 0; i < 4 && card; i++) {
-      const siblingTaskLinks = Array.from(card.querySelectorAll('a[href*="/core_tasks/"], a[href*="/tasks/"]'))
+      const siblingTaskLinks = Array.from(card.querySelectorAll(taskSelector))
         .filter((a) => {
           const t = getFullLabel(a);
           const lt = clean(a.textContent);
@@ -1593,8 +1646,9 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
       .map((el) => getFullLabel(el))
       .filter((t) => t && t.length >= 2 && t.length <= 60 && t !== title && !DATE_BADGE_RE.test(clean(t)) && !NON_TASK_LINK_RE.test(clean(t)) && !PURE_STATUS_LABEL_RE.test(clean(t)));
 
-    const typeTag = tags.find((t) => /^(summative|formative|homework|classwork|exam|quiz|lab)$/i.test(t))
-      || (/\bsummative\b/i.test(cardText) ? 'Summative' : (/\bformative\b/i.test(cardText) ? 'Formative' : 'Task'));
+    const typeTag = tags.find((t) => /^(summative|formative|generic)$/i.test(t))
+      || cardTextWithoutTitle.match(/\b(Summative|Formative|Generic)\b/i)?.[1]
+      || tags.find((t) => /^(homework|classwork|exam|quiz|lab)$/i.test(t)) || 'Task';
 
     const allChipCandidates = Array.from(new Set([...tags.filter((t) => !PURE_STATUS_LABEL_RE.test(clean(t))), ...leafChipTexts]));
     const matchedCat = matchCourseCategory(allChipCandidates, cardTextWithoutTitle, courseCategories);
@@ -1619,9 +1673,10 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
     }
     const { dueDate, dueTimeExplicit } = dueInfo;
 
-    const scoreInfo = parseFractionScore(
-      container?.querySelector('.score, .grade, [class*="score"], [class*="grade"]')?.textContent || '',
-    );
+    const scoreText = clean(container?.querySelector('.score, .grade, [class*="score"], [class*="grade"]')?.textContent);
+    const scoreInfo = parseFractionScore(scoreText);
+    const gradeLabel = scoreInfo.score == null && /^(?:[A-F][+-]?|A[*＊]|U|[1-7])$/i.test(scoreText)
+      ? parseMarkAndPercent(scoreText).letter : '';
 
     const commentEl = container?.querySelector('.comment, .teacher-comment, .feedback, [class*="comment"]');
     const rawComment = clean(commentEl?.textContent || '');
@@ -1659,12 +1714,18 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
     if (scoreInfo.score !== null) {
       status = 'graded';
       statusText = `${scoreInfo.score}/${scoreInfo.maxScore}`;
+    } else if (gradeLabel) {
+      status = 'graded';
+      statusText = gradeLabel;
     } else if (hasExplicitMissing) {
       status = 'missing';
       statusText = /\b(missing|not\s+submitted)\b/i.test(`${tags.join(' ')} ${statusElText} ${cardTextWithoutTitle}`) ? 'Missing' : 'Overdue';
     } else if (hasExplicitSubmitted) {
       status = 'submitted';
       statusText = 'Submitted';
+    } else if (!dueDate && sectionHint === 'upcoming') {
+      status = 'upcoming';
+      statusText = hasNotAssessedYet ? 'Not Assessed Yet' : '';
     } else if (hasNotAssessedYet) {
       status = isFutureDue ? 'upcoming' : 'submitted';
       statusText = 'Not Assessed Yet';
@@ -1690,6 +1751,7 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
       dueTimeExplicit,
       status,
       statusText,
+      ...(gradeLabel ? { gradeLabel } : {}),
       dueDate,
       score: scoreInfo.score,
       maxScore: scoreInfo.maxScore,
@@ -2252,12 +2314,12 @@ function buildDiagnostic(doc, pageUrl) {
     embeddedJsonCount: doc.querySelectorAll('[data-react-props], script[type="application/json"]').length,
     categoryContainer: containerDiag,
     categoryParserTest: {
-      overallFound: catTable.overallPercent !== null,
+      overallFound: hasOverall(catTable),
       overallLetterFound: Boolean(catTable.overallLetter),
       categoryCount: catTable.categories.length,
       categoryNames: catTable.categories.map((c) => `${sanitizeDiagText(c.name)} (${c.weight ?? '?'}%)`),
     },
-    taskLinkCount: doc.querySelectorAll('a[href*="/core_tasks/"]').length,
+    taskLinkCount: doc.querySelectorAll('a[href*="/core_tasks/"], a[href*="/tasks/"], a[href*="/assessments/"]').length,
     classLinkCount: doc.querySelectorAll('a[href*="/student/classes/"]').length,
   };
 }
@@ -2287,6 +2349,7 @@ function buildSyncReport(mode, courses, tasks, courseMetaMap, warnings = []) {
       id: c.id,
       name: c.name,
       overallPercent: c.overallPercent ?? null,
+      overallLetter: c.overallLetter || '',
       categoryCount: Array.isArray(c.categories) ? c.categories.length : 0,
       taskCount: taskCounts.get(c.id) || 0,
       method: meta.method || 'none',
@@ -2298,7 +2361,7 @@ function buildSyncReport(mode, courses, tasks, courseMetaMap, warnings = []) {
     mode,
     totalCourses: courses.length,
     coursesWithCategories: courses.filter((c) => Array.isArray(c.categories) && c.categories.length > 0).length,
-    coursesWithOverall: courses.filter((c) => c.overallPercent !== null && c.overallPercent !== undefined).length,
+    coursesWithOverall: courses.filter(hasOverall).length,
     totalTasks: tasks.length,
     perCourse,
     warnings,
@@ -2474,11 +2537,13 @@ function collectCurrentPage() {
   const courses = parseSidebarClasses(document, origin);
   const currentCid = extractClassId(location.pathname);
   const currentCourse = courses.find((c) => c.id === currentCid);
-  let catAvg = parseTaskCategoryAverages(document);
-  let currentMethod = catAvg.categories.length > 0 || catAvg.overallPercent !== null ? 'current_page' : 'none';
-  if (catAvg.categories.length === 0) {
+  // A task detail page can display its own "Overall Grade" and class link.
+  const onCoursePage = currentCourse && !extractTaskId(location.pathname);
+  let catAvg = onCoursePage ? parseTaskCategoryAverages(document) : { overallLetter: '', overallPercent: null, categories: [] };
+  let currentMethod = catAvg.categories.length > 0 || hasOverall(catAvg) ? 'current_page' : 'none';
+  if (onCoursePage && catAvg.categories.length === 0) {
     const jsonCat = parseEmbeddedJsonCategories(document);
-    if (jsonCat.categories.length > 0 || jsonCat.overallPercent !== null) {
+    if (jsonCat.categories.length > 0 || hasOverall(jsonCat)) {
       catAvg = {
         overallLetter: catAvg.overallLetter || jsonCat.overallLetter,
         overallPercent: catAvg.overallPercent ?? jsonCat.overallPercent,
@@ -2505,7 +2570,7 @@ function collectCurrentPage() {
       method: currentMethod,
       note: currentCourse.categories.length > 0
         ? '当前页面实时采集'
-        : (currentCourse.overallPercent !== null ? '仅读取到 Overall，未发现分类行' : '当前页面尚未渲染 Task Category Averages'),
+        : (hasOverall(currentCourse) ? '仅读取到 Overall，未发现分类行' : '当前页面尚未渲染 Task Category Averages'),
     });
   }
   const timetable = TIMETABLE_ROUTE.test(location.pathname) ? parseTimetable(document) : finalizeTimetable([], []);
@@ -2577,14 +2642,14 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
           let turboTasks = [];
           if (!semester) semester = parseSemesterLabel(doc);
 
-          if (catAvg.categories.length > 0 || catAvg.overallPercent !== null) {
+          if (catAvg.categories.length > 0 || hasOverall(catAvg)) {
             method = 'fetch';
           }
 
           if (catAvg.categories.length === 0) {
             // 1) 尝试同源 <turbo-frame src="...">
             const tfRes = await fetchTurboFrameCategoryAverages(doc, origin, url, course.id, course.name, course.categories || []);
-            if (tfRes.catAvg.categories.length > 0 || tfRes.catAvg.overallPercent !== null) {
+            if (tfRes.catAvg.categories.length > 0 || hasOverall(tfRes.catAvg)) {
               catAvg = {
                 overallLetter: catAvg.overallLetter || tfRes.catAvg.overallLetter,
                 overallPercent: catAvg.overallPercent ?? tfRes.catAvg.overallPercent,
@@ -2600,7 +2665,7 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
           if (catAvg.categories.length === 0) {
             // 2) 尝试 [data-react-props] / <script type="application/json">
             const jsonCat = parseEmbeddedJsonCategories(doc);
-            if (jsonCat.categories.length > 0 || jsonCat.overallPercent !== null) {
+            if (jsonCat.categories.length > 0 || hasOverall(jsonCat)) {
               catAvg = {
                 overallLetter: catAvg.overallLetter || jsonCat.overallLetter,
                 overallPercent: catAvg.overallPercent ?? jsonCat.overallPercent,
@@ -2622,7 +2687,7 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
           if (!note) {
             note = course.categories.length > 0
               ? '抓取成功'
-              : (course.overallPercent !== null ? '仅读取到 Overall，未发现分类行' : '静态 HTML 未包含 Task Category Averages');
+              : (hasOverall(course) ? '仅读取到 Overall，未发现分类行' : '静态 HTML 未包含 Task Category Averages');
           }
         } else {
           note = `请求返回 HTTP ${resp.status}`;
@@ -2660,7 +2725,7 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
       return payload;
     };
 
-    const missingCourses = courses.filter((c) => c.categories.length === 0);
+    const missingCourses = courses.filter((c) => c.categories.length === 0 && !c.overallLetter);
     let finalMode = 'fetch';
     let finalRes;
 
@@ -2685,8 +2750,8 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
           const target = courseMap.get(String(item.id));
           if (!target) continue;
           const gotCat = Array.isArray(item.categories) && item.categories.length > 0;
-          const gotOverall = item.overallPercent !== null && item.overallPercent !== undefined;
-          if (gotOverall) target.overallPercent = item.overallPercent;
+          const gotOverall = hasOverall(item);
+          if (item.overallPercent != null) target.overallPercent = item.overallPercent;
           if (item.overallLetter) target.overallLetter = item.overallLetter;
           if (gotCat) target.categories = item.categories;
           if (item.completionStats && !target.completionStats) target.completionStats = item.completionStats;
@@ -2706,12 +2771,13 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
 
     const finalPayload = buildPayload(finalMode);
     finalRes = await sendBg({ type: 'PUSH_SYNC', payload: finalPayload, silent: Boolean(silent) });
-    const withCat = finalPayload.syncReport.coursesWithCategories;
-    updatePillState(finalRes.ok ? `已同步 ${courses.length} 科 (${withCat} 含分类)` : '未连接工作台，请检查本地服务', true);
+    const { coursesWithCategories, coursesWithOverall } = finalPayload.syncReport;
+    updatePillState(finalRes.ok ? `已同步 ${courses.length} 科 · ${coursesWithOverall} 科有总评` : '未连接工作台，请检查本地服务', true);
     return {
       ...finalRes,
       courseCount: courses.length,
-      coursesWithCategories: withCat,
+      coursesWithCategories,
+      coursesWithOverall,
       taskCount: finalPayload.tasks.length,
       syncReport: finalPayload.syncReport,
     };
@@ -2755,10 +2821,11 @@ async function pushCurrentPageLive(force = false) {
   const sig = JSON.stringify([
     location.href,
     partial.courses.map((c) => c.id),
-    partial.tasks.map((t) => [t.id, t.status, t.score, t.dueDate]),
+    partial.tasks.map((t) => [t.id, t.typeTag, t.status, t.score, t.gradeLabel, t.dueDate]),
     partial.timetable.datedEvents, partial.timetable.slots,
     partial.messages,
     currentCourse?.overallPercent ?? null,
+    currentCourse?.overallLetter || '',
     currentCourse?.categories,
     currentCourse?.completionStats?.total ?? null,
   ]);
@@ -2909,7 +2976,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     let method = 'background_tab';
     if (catAvg.categories.length === 0) {
       const jsonCat = parseEmbeddedJsonCategories(document);
-      if (jsonCat.categories.length > 0 || jsonCat.overallPercent !== null) {
+      if (jsonCat.categories.length > 0 || hasOverall(jsonCat)) {
         catAvg = {
           overallLetter: catAvg.overallLetter || jsonCat.overallLetter,
           overallPercent: catAvg.overallPercent ?? jsonCat.overallPercent,

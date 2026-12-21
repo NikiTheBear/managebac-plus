@@ -1,3 +1,5 @@
+import { classifyCourse } from '../shared/courses.js';
+
 /**
  * Profile: BNDS · AP / PreAP / CNCC (ManageBac New UI)
  * 面向北京十一学校国际部（bnds.managebac.cn）新版 My Workspace 布局定制。
@@ -189,64 +191,7 @@ export const BNDS_AP_NEWUI_PROFILE = {
     mypCriteria: false,
     examsPlanner: true,
   },
-  /**
-   * 常见 BNDS 课程轨道分类与默认加权规则（均可在网页端随时修改）
-   */
-  classifyCourse(rawName = '') {
-    const clean = String(rawName || '').replace(/\s+/g, ' ').trim();
-    // 提取 "AP Chemistry 10 - AP00CHE01 (Grade 10)"
-    const codeMatch = /\s*-\s*([A-Z]{2,6}\d+[A-Z0-9]*)/i.exec(clean);
-    const gradeMatch = /\(Grade\s*(\d+)\)/i.exec(clean);
-    const code = codeMatch ? codeMatch[1].toUpperCase() : '';
-    const gradeLevel = gradeMatch ? `G${gradeMatch[1]}` : '';
-
-    // 去除重复前缀 "AP AP Chemistry 10" -> "AP Chemistry 10"
-    let displayName = clean
-      .replace(/\s*-\s*[A-Z]{2,6}\d+[A-Z0-9]*/i, '')
-      .replace(/\s*\(Grade\s*\d+\)\s*/i, '')
-      .replace(/^([A-Za-z]+)\s+\1\s+/i, '$1 ')
-      .trim();
-
-    if (!displayName) displayName = clean;
-
-    let track = 'cncc';
-    let trackLabel = 'CNCC';
-    let defaultBonus = 0;
-    let includeInGpa = true;
-
-    if (/Pre[- ]?AP/i.test(displayName)) {
-      track = 'preap';
-      trackLabel = 'PreAP';
-      defaultBonus = 0;
-    } else if (/^AP/i.test(code) || /\bAP\s+/i.test(displayName)) {
-      track = 'ap';
-      trackLabel = 'AP';
-      defaultBonus = 0;
-    } else if (/^DD/i.test(code)) {
-      track = 'dd';
-      trackLabel = 'DD';
-      defaultBonus = 0;
-    } else if (/^CNCC/i.test(code)) {
-      track = 'cncc';
-      trackLabel = 'CNCC';
-      defaultBonus = 0;
-    }
-
-    // 体育与自习课默认保留显示但标记为可一键切换是否进 GPA
-    if (/\bPE\b|Physical Education|体育|Self\s*Study|Grade\s*\d+\s*SS|Study\s*Hall/i.test(displayName)) {
-      includeInGpa = false;
-    }
-
-    return {
-      displayName,
-      code,
-      gradeLevel,
-      track,
-      trackLabel,
-      defaultBonus,
-      includeInGpa,
-    };
-  },
+  classifyCourse: (name) => classifyCourse(name, 'bnds-ap-newui'),
   /**
    * 默认 GPA 规则（BNDS 4.3 参考模板，用户可在「设置」中切换预设或按官方手册逐格编辑）
    */

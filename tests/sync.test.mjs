@@ -33,6 +33,7 @@ function collector(context = {}) {
   const api = {};
   vm.runInNewContext(`${src.slice(0, end)}
     Object.assign(api, { parseSidebarClasses, parseTimetable, syncFullAccount, collectCurrentPage,
+      parseMarkAndPercent, parseTaskCategoryAverages, extractCategoriesFromJsonData,
       pushCurrentPageLive, extractScheduleFromJsonData, finalizeTimetable, linkTimetableCourses });
   })();`, {
     api, location, URL, AbortSignal, console, setTimeout: (fn) => fn(), ...context,
@@ -47,11 +48,12 @@ const element = (textContent = '', attrs = {}) => ({
 const anchor = (href, text) => element(text, { href });
 const row = (...cells) => ({ cells: cells.map((c) => typeof c === 'string' ? element(c) : c) });
 const table = (...rows) => ({ ...element(), rows });
-function page({ tables = [], links = [], json = [], frames = [], next = [] } = {}) {
+function page({ tables = [], links = [], json = [], frames = [], next = [], grades = [] } = {}) {
   return {
     ...element(), getElementById: () => null,
     querySelectorAll(selector) {
       if (selector === 'table') return tables;
+      if (selector.startsWith('[data-overall-grade]')) return grades;
       if (selector.startsWith('a[href*="/student/classes/"]')) return links;
       if (selector.startsWith('turbo-frame[src],')) return [...frames, ...next];
       if (selector === 'a[href*="timetables/weekly"]') return links.filter((a) => a.getAttribute('href').includes('/weekly'));
@@ -60,6 +62,76 @@ function page({ tables = [], links = [], json = [], frames = [], next = [] } = {
     },
   };
 }
+
+test('课程等级兼容单行、相邻节点和内嵌数据，忽略完成率、任务分数和其他班级', () => {
+  const { parseMarkAndPercent, parseTaskCategoryAverages, extractCategoriesFromJsonData } = collector();
+  for (const [text, grade, percent] of [
+    ['A*', 'A*', null], ['A＊ (94%)', 'A*', 94], ['B+ (83.25%)', 'B+', 83.25],
+    ['U', 'U', null], ['6', '6', null], ['6 / 7', '6', null], ['6 (78%)', '6', 78],
+    ['76%', '', 76], ['5%', '', 5], ['6/10', '', null], ['N/A', '', null],
+  ]) {
+    assert.deepEqual({ ...parseMarkAndPercent(text) }, { letter: grade, percent }, text);
+  }
+  const rows = [
+    element('Overall Task Completion 93%'), element('Overall Attendance 83%'),
+    { ...element('Overall Grade 3'), closest: () => element('Task') },
+    { ...element('Overall Grade'), nextElementSibling: element('6 / 7') },
+  ];
+  const result = parseTaskCategoryAverages(page({ grades: rows }));
+  assert.equal(result.overallLetter, '6');
+  assert.equal(result.overallPercent, null);
+  assert.equal(result.categories.length, 0);
+  assert.equal(parseTaskCategoryAverages(page({ grades: [element('Overall GradeA*')] })).overallLetter, 'A*');
+  assert.equal(parseTaskCategoryAverages(page({ grades: [element('总评：6 (78%)')] })).overallPercent, 78);
+  const payload = { classes: [{ overall_grade: 'A' }], task: { overallGrade: 'B' }, results: { overallGrade: 7 } };
+  assert.equal(extractCategoriesFromJsonData(payload).overallLetter, '7');
+  assert.equal(extractCategoriesFromJsonData({ tasks: [{ overall_grade: 6 }] }).overallLetter, '');
+  assert.equal(extractCategoriesFromJsonData({ overall_percent: 0 }).overallPercent, 0);
+  const detail = collector({
+    location: new URL('/student/classes/31/assessments/42', origin),
+    document: page({
+      links: [anchor('/student/classes/31', 'History SL')],
+      grades: [element('Overall Grade 7')], json: [{ overallGrade: 7 }],
+    }),
+  });
+  assert.equal(detail.collectCurrentPage().courses[0].overallLetter, '');
+});
+
+test('仅有总评等级的学生课程可直接同步并参与 GPA，不需要后台打开其他标签页', async t => {
+  const store = temporaryStore(t);
+  store.updateSettings({ profileId: 'ibdp-newui' });
+  const document = page({ links: [
+    anchor('/student/classes/31/assessments/', 'Physics HL'),
+    anchor('/student/classes/31', 'Physics HL - IB11PHY (Year 11)'),
+    anchor('/student/classes/32/tasks', 'French B SL'),
+    anchor('/student/classes/33', 'Math AA HL'),
+  ] });
+  const pages = new Map([
+    ['/student/classes/31/assessments', page({ grades: [element('Overall Grade 6/7')] })],
+    ['/student/classes/32/tasks', page({ json: [{ overall_grade: 5 }] })],
+    ['/student/classes/33/core_tasks', page({ grades: [element('', { 'data-overall-grade': '7' })] })],
+  ]);
+  const messages = [];
+  const api = collector({
+    document, DOMParser: class { parseFromString(doc) { return doc; } },
+    async fetch(url) {
+      const doc = pages.get(url.slice(origin.length));
+      return { ok: Boolean(doc), url, text: async () => doc };
+    },
+    chrome: { runtime: { sendMessage(msg, cb) {
+      messages.push(msg.type);
+      cb(store.ingestSync(structuredClone(msg.payload)));
+    } } },
+  });
+  const result = await api.syncFullAccount();
+  assert.ok(result.ok, result.hint);
+  assert.deepEqual(messages, ['PUSH_SYNC']);
+  assert.equal(result.syncReport.coursesWithOverall, 3);
+  assert.equal(result.coursesWithCategories, 0);
+  assert.deepEqual(store.db.dataset.courses.map(c => c.overallLetter), ['6', '5', '7']);
+  assert.equal(store.db.dataset.courses[0].code, 'IB11PHY');
+  assert.equal(store.db.snapshots.at(-1).unweightedGpa, 6);
+});
 
 test('课程列表只接收同源选课，保留短科名、中文和同名不同班，忽略校级目录及任务', () => {
   const links = [

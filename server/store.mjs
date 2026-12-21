@@ -4,14 +4,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, getProfileById } from '../profiles/index.js';
-import { diffSnapshots } from '../shared/diff.js';
+import { resolveCourse } from '../shared/courses.js';
+import { diffSnapshots, parseDueMs } from '../shared/diff.js';
 import { buildInbox, mergeMessages } from '../shared/inbox.js';
 import { evaluatePortfolio, isRulesConfigured, toNum } from '../shared/grading.js';
 import { parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 import { parseRichTimetableSlot, slotsForWeek, timetableItemKey } from '../shared/timetable.js';
-
-const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
 
 const JUNK_TASK_TITLE_RE = /^(tasks|all tasks|view all|new task|export|submit coursework|submit|view task|view submission|dropbox|edit|download|more)$/i;
 const MONTH_DAY_BADGE_RE = /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*(\d{1,2})$/i;
@@ -94,7 +93,7 @@ function inferMonthDayDueDate(badgeText, now = new Date()) {
 function taskRichness(t) {
   let score = (TASK_STATUS_RANK[t?.status] || 0) * 100;
   if (t?.dueDate) score += 20;
-  if (t?.score !== null && t?.score !== undefined && t?.score !== '') score += 15;
+  if (t?.gradeLabel || (t?.score !== null && t?.score !== undefined && t?.score !== '')) score += 15;
   if (t?.scoreText) score += 10;
   if (t?.categoryName) score += 8;
   if (t?.teacherComment) score += 6;
@@ -116,7 +115,7 @@ function mergeDuplicateTask(existing, incoming, localDone = null) {
   let updated = incomingWins;
 
   const prevWinnerDueDate = winner.dueDate;
-  const fillFields = ['dueDate', 'scoreText', 'categoryName', 'teacherComment', 'url', 'statusText', 'submissionType', 'description', 'sectionHint'];
+  const fillFields = ['dueDate', 'scoreText', 'gradeLabel', 'categoryName', 'teacherComment', 'url', 'statusText', 'submissionType', 'description', 'sectionHint'];
   for (const field of fillFields) {
     if (!winner[field] && loser[field]) {
       winner[field] = loser[field];
@@ -377,8 +376,33 @@ function healCoursesAndExcludePatterns(db) {
 
   const overrides = db.settings?.courseOverrides || {};
   const courses = Array.isArray(db.dataset?.courses) ? db.dataset.courses : [];
+  const profileId = db.settings?.profileId || DEFAULT_PROFILE_ID;
+  if (db.dataset.profileId !== profileId) {
+    db.dataset.profileId = profileId;
+    changed = true;
+  }
   for (const course of courses) {
     if (!course || typeof course !== 'object') continue;
+    const meta = resolveCourse(course, profileId);
+    const { track, inferred } = meta;
+    if (track !== course.track || inferred !== Boolean(course.trackInferred)) {
+      course.track = track;
+      course.trackInferred = inferred;
+      changed = coursesChanged = true;
+    }
+    if (!course.code && meta.code) {
+      course.code = meta.code;
+      changed = true;
+    }
+    if (meta.displayName && meta.displayName !== course.name && (!course.name || (meta.code && String(course.name).includes(meta.code)))) {
+      course.rawName ||= course.name;
+      course.name = meta.displayName;
+      changed = true;
+    }
+    if (course.includeInGpa === undefined && !meta.includeInGpa) {
+      course.includeInGpa = false;
+      changed = coursesChanged = true;
+    }
     const label = `${course.name || ''} ${course.rawName || ''}`.trim();
     const matchesName = NON_ACADEMIC_COURSE_RE.test(label);
 
@@ -397,9 +421,8 @@ function healCoursesAndExcludePatterns(db) {
       }
     } else if (course.nonAcademic === true) {
       delete course.nonAcademic;
-      const profile = getProfileById(db.settings?.profileId || DEFAULT_PROFILE_ID);
       // 用户的逐科选择保存在 courseOverrides，优先级高于这里的默认值。
-      course.includeInGpa = profile.classifyCourse?.(course.rawName || course.name)?.includeInGpa ?? true;
+      course.includeInGpa = meta.includeInGpa;
       changed = true;
       coursesChanged = true;
     }
@@ -438,14 +461,14 @@ function healTasksArray(rawTasks, localDone = null, now = new Date(), courses = 
 
     const statusText = String(task.statusText || task.rawStatus || '');
     if (task.status === 'submitted' && NOT_ASSESSED_RE.test(statusText) && task.dueDate) {
-      const dueMs = new Date(task.dueDate).getTime();
+      const dueMs = parseDueMs(task.dueDate);
       if (Number.isFinite(dueMs) && dueMs > nowMs) {
         task.status = 'upcoming';
         changed = true;
       }
     }
     if (task.status === 'upcoming' && !MISSING_STATUS_RE.test(statusText) && task.dueDate) {
-      const dueMs = new Date(task.dueDate).getTime();
+      const dueMs = parseDueMs(task.dueDate);
       if (Number.isFinite(dueMs) && dueMs < nowMs - STALE_PAST_MS) {
         task.status = 'submitted';
         task.statusText = task.statusText || '往期任务';
@@ -527,7 +550,9 @@ function healTasksArray(rawTasks, localDone = null, now = new Date(), courses = 
   return { tasks: pass2, changed };
 }
 
-function dedupeSnapshotsByDay(rawSnaps, effectiveWeightingMode = 'none') {
+function dedupeSnapshotsByDay(rawSnaps, settings) {
+  const activeProfile = settings.profileId || DEFAULT_PROFILE_ID;
+  const unweightedOnly = (settings.gpaRules?.weightingMode || 'none') === 'none';
   if (!Array.isArray(rawSnaps)) return { snapshots: [], changed: Boolean(rawSnaps) };
   let changed = false;
   const byDay = new Map();
@@ -546,13 +571,14 @@ function dedupeSnapshotsByDay(rawSnaps, effectiveWeightingMode = 'none') {
     const tsRaw = new Date(s.at).getTime();
     const ts = Number.isFinite(tsRaw) ? tsRaw : 0;
     const unweighted = s.unweightedGpa ?? null;
-    const weighted = effectiveWeightingMode === 'none' ? unweighted : (s.weightedGpa ?? null);
+    const profileId = s.profileId || DEFAULT_PROFILE_ID;
+    const weighted = unweightedOnly && profileId === activeProfile ? unweighted : (s.weightedGpa ?? null);
 
-    if (s.dayKey !== dayKey || (s.weightedGpa ?? null) !== weighted || 'minuteKey' in s) {
+    if (s.dayKey !== dayKey || s.profileId !== profileId || (s.weightedGpa ?? null) !== weighted || 'minuteKey' in s) {
       changed = true;
     }
 
-    const normalized = { ...s, dayKey, weightedGpa: weighted, unweightedGpa: unweighted };
+    const normalized = { ...s, profileId, dayKey, weightedGpa: weighted, unweightedGpa: unweighted };
     delete normalized.minuteKey;
 
     if (byDay.has(dayKey)) {
@@ -627,7 +653,7 @@ function healDbInPlace(db, now = new Date()) {
   }
 
   const effectiveWeightingMode = db.settings?.gpaRules?.weightingMode || 'none';
-  const snapRes = dedupeSnapshotsByDay(db.snapshots, effectiveWeightingMode);
+  const snapRes = dedupeSnapshotsByDay(db.snapshots, db.settings);
   if (snapRes.changed) {
     db.snapshots = snapRes.snapshots;
     changed = true;
@@ -635,7 +661,8 @@ function healDbInPlace(db, now = new Date()) {
 
   if (db.dataset.source === 'live'
     && Array.isArray(db.dataset.courses) && db.dataset.courses.length > 0
-    && Array.isArray(db.snapshots) && db.snapshots.length > 0) {
+    && db.snapshots?.at(-1)?.profileId === effectiveProfileId
+    && db.snapshots.at(-1).dayKey === toLocalDayKey(now)) {
     const portfolio = evaluatePortfolio(db.dataset.courses, db.settings, {});
     const nextUnweighted = portfolio.unweightedGpa;
     const nextWeighted = effectiveWeightingMode === 'none' ? nextUnweighted : portfolio.weightedGpa;
@@ -709,27 +736,8 @@ function normalizeHomeRecentHours(val, fallback = 24) {
 }
 
 function getDefaultGpaRules(profile) {
-  const tpl = GPA_RULE_TEMPLATES?.bnds_ref_43 || profile?.defaultGpaRules;
-  if (tpl) return deepClone(tpl);
-  return {
-    name: '空白自定义模板',
-    maxGpa: 4.0,
-    rounding: 'round',
-    precision: 2,
-    gpaPrecision: 3,
-    weightingMode: 'additive',
-    noBonusOnFail: true,
-    capWeightedGpa: false,
-    defaultTargetLabel: 'A',
-    excludePatterns: ['PE', 'Physical Education', '体育', 'Advisory', 'Homeroom', 'Club'],
-    bands: [],
-    tracks: {
-      ap: { label: 'AP', bonus: 0.5, defaultCredits: 1, includeInGpa: true, color: '#0d9488' },
-      preap: { label: 'PreAP', bonus: 0.25, defaultCredits: 1, includeInGpa: true, color: '#2563eb' },
-      dd: { label: 'DD', bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#7c3aed' },
-      cncc: { label: 'CNCC', bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#64748b' },
-    },
-  };
+  const rules = profile?.defaultGpaRules || GPA_RULE_TEMPLATES.bnds_ref_43;
+  return deepClone({ ...rules, profileId: rules.profileId || DEFAULT_PROFILE_ID });
 }
 
 export function normalizeGpaRules(rawRules, fallbackRules = null) {
@@ -740,10 +748,13 @@ export function normalizeGpaRules(rawRules, fallbackRules = null) {
     throw new Error('invalid_gpa_rules_bands');
   }
 
-  const base = fallbackRules || getDefaultGpaRules(getProfileById(DEFAULT_PROFILE_ID));
+  const profile = getProfileById(rawRules.profileId || fallbackRules?.profileId || DEFAULT_PROFILE_ID);
+  if (!profile.defaultGpaRules) throw new Error('invalid_profile');
+  const base = fallbackRules?.profileId === profile.id ? fallbackRules : getDefaultGpaRules(profile);
   const rawTracks = rawRules.tracks && typeof rawRules.tracks === 'object' ? rawRules.tracks : {};
   const tracks = {};
-  const trackKeys = Array.from(new Set([...TRACK_KEYS, ...Object.keys(rawTracks)]));
+  const trackKeys = Array.from(new Set([...Object.keys(profile.defaultGpaRules.tracks), ...Object.keys(rawTracks),
+    ...rawRules.bands.flatMap(band => Object.keys(band?.weightedByTrack || {}))]));
   for (const key of trackKeys) {
     const bt = base.tracks?.[key] || { label: key.toUpperCase(), bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#64748b' };
     const rt = rawTracks[key] && typeof rawTracks[key] === 'object' ? rawTracks[key] : {};
@@ -791,6 +802,7 @@ export function normalizeGpaRules(rawRules, fallbackRules = null) {
       : deepClone(base.excludePatterns || []));
 
   return {
+    profileId: profile.id,
     name: String(rawRules.name ?? base.name ?? '自定义 GPA 规则').trim() || '自定义 GPA 规则',
     maxGpa: rawRules.maxGpa === null || rawRules.maxGpa === '' ? null : toNum(rawRules.maxGpa, base.maxGpa),
     rounding: rawRules.rounding === 'truncate' ? 'truncate' : 'round',
@@ -843,7 +855,7 @@ function migrateLegacyScaleToGpaRules(legacyScale, fallbackRules) {
         color: normalizeColor(b?.color, '#64748b'),
         weightedByTrack: b?.weightedByTrack && typeof b.weightedByTrack === 'object'
           ? deepClone(b.weightedByTrack)
-          : { ap: null, preap: null, dd: null, cncc: null },
+          : {},
       }))
       : base.bands,
   };
@@ -902,7 +914,10 @@ export class LocalStore {
         const parsed = JSON.parse(fs.readFileSync(this.dbPath, 'utf8'));
         const base = createDefaultDb();
         const rawSettings = parsed.settings || {};
-        const mergedSettings = { ...base.settings, ...rawSettings };
+        const savedProfile = getProfileById(rawSettings.profileId || rawSettings.gpaRules?.profileId);
+        const profile = savedProfile.status === 'active' ? savedProfile : getProfileById(DEFAULT_PROFILE_ID);
+        base.settings.gpaRules = getDefaultGpaRules(profile);
+        const mergedSettings = { ...base.settings, ...rawSettings, profileId: profile.id };
 
         let migrated = false;
         if (!Object.prototype.hasOwnProperty.call(rawSettings, 'homeRecentHours')) {
@@ -959,9 +974,8 @@ export class LocalStore {
 
   recalculateLatestSnapshot(nowIso = new Date().toISOString()) {
     const courses = this.db.dataset?.courses || [];
-    if (courses.length === 0) return null;
-
     const portfolio = evaluatePortfolio(courses, this.db.settings, {});
+    if (courses.length === 0) return portfolio;
     const effectiveWeightingMode = this.db.settings?.gpaRules?.weightingMode || 'none';
     const unweightedGpa = portfolio.unweightedGpa;
     const weightedGpa = effectiveWeightingMode === 'none' ? unweightedGpa : portfolio.weightedGpa;
@@ -972,55 +986,21 @@ export class LocalStore {
       }
     }
 
-    const todayKey = toLocalDayKey(nowIso);
-    const snaps = dedupeSnapshotsByDay(this.db.snapshots, effectiveWeightingMode).snapshots;
-    const todayIdx = todayKey
-      ? snaps.findIndex((s) => (toLocalDayKey(s?.at) || toLocalDayKey(s?.dayKey)) === todayKey)
-      : -1;
-
-    if (todayIdx >= 0) {
-      const prev = snaps[todayIdx];
-      const nextSnap = {
-        ...prev,
-        dayKey: todayKey,
-        weightedGpa,
-        unweightedGpa,
-        coursePercents: { ...(prev.coursePercents || {}), ...coursePercents },
-      };
-      delete nextSnap.minuteKey;
-      snaps[todayIdx] = nextSnap;
-    } else if (snaps.length > 0) {
-      const last = snaps[snaps.length - 1];
-      const lastDayKey = toLocalDayKey(last?.at) || toLocalDayKey(last?.dayKey);
-      const nextSnap = {
-        ...last,
-        ...(lastDayKey ? { dayKey: lastDayKey } : {}),
-        weightedGpa,
-        unweightedGpa,
-        coursePercents: { ...(last.coursePercents || {}), ...coursePercents },
-      };
-      delete nextSnap.minuteKey;
-      snaps[snaps.length - 1] = nextSnap;
-    } else if (portfolio.primaryGpa !== null || Object.keys(coursePercents).length > 0) {
-      snaps.push({
-        at: nowIso,
-        dayKey: todayKey,
-        weightedGpa,
-        unweightedGpa,
-        coursePercents,
-      });
+    // A programme change affects today's result only. Keep earlier days on
+    // their original scales so AP points and IB levels never share a curve.
+    const dayKey = toLocalDayKey(nowIso);
+    const profileId = this.db.settings.profileId;
+    const snaps = this.db.snapshots || [];
+    const today = snaps.find(s => s.dayKey === dayKey);
+    if (today || portfolio.primaryGpa !== null || Object.keys(coursePercents).length) {
+      const snap = { at: nowIso, dayKey, profileId, weightedGpa, unweightedGpa, coursePercents };
+      this.db.snapshots = dedupeSnapshotsByDay([...snaps, snap], this.db.settings).snapshots;
     }
-    this.db.snapshots = dedupeSnapshotsByDay(snaps, effectiveWeightingMode).snapshots;
     return portfolio;
   }
 
   setGpaRules(rules) {
-    const normalized = normalizeGpaRules(rules, this.db.settings.gpaRules);
-    this.db.settings.gpaRules = normalized;
-    this.db.settings.gpaRulesCompleted = Boolean(isRulesConfigured(normalized).configured);
-    this.recalculateLatestSnapshot();
-    this.save();
-    return normalized;
+    return this.updateSettings({ gpaRules: rules }).gpaRules;
   }
 
   /**
@@ -1057,14 +1037,17 @@ export class LocalStore {
     }
     if (payload.semester) next.semester = payload.semester;
 
-    // 合并课程（保留已有 categories / overallPercent，除非新数据非空）
+    // Sidebars have no grades. Preserve the saved result unless a new
+    // overall is present, then replace the percentage and label together.
     const courseMap = new Map((next.courses || []).map((c) => [String(c.id), c]));
     for (const c of payload.courses || []) {
       if (!c?.id) continue;
       const id = String(c.id);
       const old = courseMap.get(id);
+      const overallLetter = String(c.overallLetter || c.overallGrade || '').trim();
+      const incomingGrade = Boolean(overallLetter) || c.overallPercent != null;
       if (!old) {
-        courseMap.set(id, { ...c, id });
+        courseMap.set(id, { ...c, id, overallLetter });
       } else {
         const useOldLabel = old.code && !c.code && old.rawName;
         courseMap.set(id, {
@@ -1075,12 +1058,13 @@ export class LocalStore {
           rawName: useOldLabel ? old.rawName : c.rawName || old.rawName,
           code: c.code || old.code,
           track: useOldLabel ? old.track : c.track || old.track,
-          overallPercent: c.overallPercent !== null && c.overallPercent !== undefined ? c.overallPercent : old.overallPercent,
-          overallLetter: c.overallLetter || old.overallLetter,
+          overallPercent: incomingGrade ? c.overallPercent ?? null : old.overallPercent,
+          overallLetter: incomingGrade ? overallLetter : old.overallLetter || old.overallGrade || '',
           categories: Array.isArray(c.categories) && c.categories.length > 0 ? c.categories : (old.categories || []),
           completionStats: c.completionStats || old.completionStats,
         });
       }
+      delete courseMap.get(id).overallGrade;
     }
     next.courses = Array.from(courseMap.values());
 
@@ -1099,9 +1083,10 @@ export class LocalStore {
           courseId: t.courseId || old.courseId,
           dueDate: t.dueDate || old.dueDate,
           categoryName: t.categoryName || old.categoryName,
-          typeTag: t.typeTag || old.typeTag,
-          score: t.score !== null && t.score !== undefined ? t.score : old.score,
-          maxScore: t.score !== null && t.score !== undefined ? (t.maxScore ?? old.maxScore) : (t.maxScore ?? old.maxScore),
+          typeTag: t.typeTag && t.typeTag !== 'Task' ? t.typeTag : old.typeTag || t.typeTag,
+          score: t.score ?? (t.gradeLabel ? null : old.score),
+          maxScore: t.score != null ? (t.maxScore ?? old.maxScore) : (old.maxScore ?? t.maxScore),
+          gradeLabel: t.gradeLabel || (t.score != null ? '' : old.gradeLabel),
           statusText: t.statusText || old.statusText,
           teacherComment: t.teacherComment ?? old.teacherComment,
           url: t.url || old.url,
@@ -1122,6 +1107,10 @@ export class LocalStore {
           }
         } else if (t.dueTimeExplicit === false && t.dueDate && old.dueDate && t.dueDate === old.dueDate && old.dueTimeExplicit === true) {
           merged.dueTimeExplicit = true;
+        }
+        if (old.status === 'graded' && t.status === 'upcoming' && t.score == null && !t.gradeLabel && (old.score != null || old.gradeLabel)) {
+          merged.status = 'graded';
+          merged.statusText = old.statusText;
         }
         taskMap.set(t.id, merged);
       }
@@ -1181,6 +1170,7 @@ export class LocalStore {
           id: c.id,
           name: c.name,
           overallPercent: c.overallPercent ?? null,
+          overallLetter: c.overallLetter || '',
           categoryCount: Array.isArray(c.categories) ? c.categories.length : 0,
           taskCount: next.tasks.filter((t) => t.courseId === c.id).length,
           method: 'ingest',
@@ -1197,35 +1187,7 @@ export class LocalStore {
       lessons: entries.filter((e) => e.start || e.period).length,
     };
 
-    // 写入历史 GPA / 课程分数快照（按本地自然日去重，每个本地日期最多保留 1 条最新快照）
-    const portfolio = evaluatePortfolio(next.courses, this.db.settings, {});
-    const effectiveWeightingMode = this.db.settings?.gpaRules?.weightingMode || 'none';
-    const dayKey = toLocalDayKey(nowIso);
-    const unweightedGpa = portfolio.unweightedGpa;
-    const weightedGpa = effectiveWeightingMode === 'none' ? unweightedGpa : portfolio.weightedGpa;
-    const coursePercents = {};
-    for (const r of portfolio.results) {
-      if (r.currentPercent !== null && r.currentPercent !== undefined) {
-        coursePercents[r.course.id] = r.currentPercent;
-      }
-    }
-    const snap = {
-      at: nowIso,
-      dayKey,
-      weightedGpa,
-      unweightedGpa,
-      coursePercents,
-    };
-    const snaps = Array.isArray(this.db.snapshots) ? [...this.db.snapshots] : [];
-    const existingIdx = dayKey
-      ? snaps.findIndex((s) => (toLocalDayKey(s?.at) || toLocalDayKey(s?.dayKey)) === dayKey)
-      : -1;
-    if (existingIdx >= 0) {
-      snaps[existingIdx] = snap;
-    } else if (portfolio.primaryGpa !== null || Object.keys(coursePercents).length > 0) {
-      snaps.push(snap);
-    }
-    this.db.snapshots = dedupeSnapshotsByDay(snaps, effectiveWeightingMode).snapshots;
+    const portfolio = this.recalculateLatestSnapshot(nowIso);
     healDbInPlace(this.db, nowDate);
     this.save();
 
@@ -1262,20 +1224,24 @@ export class LocalStore {
         normalizeHomeRecentHours(cur.homeRecentHours, 24),
       );
     }
-    if (patch.gpaRules) {
-      next.gpaRules = normalizeGpaRules(patch.gpaRules, cur.gpaRules);
+    const profileId = patch.profileId ?? patch.gpaRules?.profileId ?? cur.profileId;
+    const profile = getProfileById(profileId);
+    if (profile.id !== profileId || profile.status !== 'active') throw new Error('invalid_profile');
+    const switching = profile.id !== cur.profileId;
+    next.profileId = profile.id;
+    if (patch.gpaRules || switching) {
+      const base = switching ? getDefaultGpaRules(profile) : cur.gpaRules;
+      next.gpaRules = normalizeGpaRules({ ...(patch.gpaRules || base), profileId }, base);
+      next.gpaRulesCompleted = isRulesConfigured(next.gpaRules).configured;
+      if (switching && patch.targetGpa === undefined) next.targetGpa = next.gpaRules.maxGpa;
     } else if (patch.gradingScale) {
       next.gpaRules = migrateLegacyScaleToGpaRules(patch.gradingScale, cur.gpaRules);
     }
     delete next.gradingScale;
 
-    if (patch.profileId && patch.profileId !== cur.profileId) {
-      const p = getProfileById(patch.profileId);
-      next.profileId = p.id;
-      if (p.bellSchedule && !patch.bellSchedule) next.bellSchedule = deepClone(p.bellSchedule);
-    }
     this.db.settings = next;
-    if (patch.gpaRules || patch.courseOverrides) {
+    if (switching) healCoursesAndExcludePatterns(this.db);
+    if (switching || patch.gpaRules || patch.gradingScale || patch.courseOverrides) {
       this.recalculateLatestSnapshot();
     }
     this.save();

@@ -21,9 +21,9 @@ function stripModuleSyntax(code) {
     .replace(/^\s*export\s+(?=(?:async\s+)?(?:function|const|let|var|class)\b)/gm, '');
 }
 
-const profileSrc = stripModuleSyntax(
-  fs.readFileSync(path.join(rootDir, 'profiles', 'bnds-ap-newui.js'), 'utf8'),
-);
+const profileSrc = ['shared/courses.js', 'profiles/bnds-ap-newui.js']
+  .map((file) => stripModuleSyntax(fs.readFileSync(path.join(rootDir, file), 'utf8')))
+  .join('\n');
 const timetableSrc = stripModuleSyntax(
   fs.readFileSync(path.join(rootDir, 'shared', 'timetable.js'), 'utf8'),
 );

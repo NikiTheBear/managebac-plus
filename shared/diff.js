@@ -11,7 +11,7 @@ export function isNotAssessed(task) {
   return /not\s+assessed(\s+yet)?/i.test(text);
 }
 
-function parseDueMs(dueDate) {
+export function parseDueMs(dueDate) {
   if (!dueDate) return NaN;
   const raw = String(dueDate).trim();
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
@@ -225,7 +225,7 @@ function formatEventDue(task) {
 
 export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {
   if (!task) return 'later';
-  if (localDoneMap?.[task.id] || task.status === 'graded') return 'done';
+  if (localDoneMap?.[task.id] || task.status === 'graded' || task.status === 'completed') return 'done';
   const nowMs = now instanceof Date ? now.getTime() : new Date(now).getTime();
   const dueMs = parseDueMs(task.dueDate);
   const hasDueDate = Number.isFinite(dueMs);
@@ -249,7 +249,7 @@ export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {
 
 export function formatCountdown(isoDate, now = new Date()) {
   if (!isoDate) return { text: '未定', level: 'muted' };
-  const diffMs = new Date(isoDate).getTime() - now.getTime();
+  const diffMs = parseDueMs(isoDate) - now.getTime();
   if (!Number.isFinite(diffMs)) return { text: '未定', level: 'muted' };
   const absMin = Math.round(Math.abs(diffMs) / 60000);
   const days = Math.floor(absMin / 1440);

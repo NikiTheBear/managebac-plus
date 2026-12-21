@@ -1,7 +1,7 @@
 /**
  * ManageBac+ Collector Service Worker (MV3)
  * 职责：
- *   1. 转发 content.js 采集的真实 BNDS 数据到本地 Web 服务 (http://127.0.0.1:4321/api/sync)
+ *   1. 转发 content.js 采集的真实 ManageBac 数据到本地 Web 服务 (http://127.0.0.1:4321/api/sync)
  *   2. 维护扩展本地轻量缓存（mbp_last_result / mbp_last_sync_report），离线时弹窗也可查看
  *   3. 后台复用单个隐藏标签页补全缺失 Task Category Averages 的课程（SWEEP_COURSES_IN_BG_TAB）
  *   4. 检测到新成绩/新任务变动时发送桌面通知并更新角标
@@ -67,7 +67,7 @@ function sleep(ms) {
 function isAllowedMbUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
-    return u.protocol === 'https:' && /\.managebac\.cn$/i.test(u.hostname);
+    return u.protocol === 'https:' && /\.managebac\.(?:cn|com)$/i.test(u.hostname);
   } catch {
     return false;
   }
@@ -163,12 +163,12 @@ async function runSync(silent, preferredId) {
       return { ok: true, skipped: 'cooldown' };
     }
   }
-  const tabs = await chrome.tabs.query({ url: 'https://*.managebac.cn/*' });
+  const tabs = await chrome.tabs.query({ url: ['https://*.managebac.cn/*', 'https://*.managebac.com/*'] });
   const targets = tabs.filter((t) => t.id !== bgSweepTabId && !t.discarded
     && isAllowedMbUrl(t.url) && /^\/student(?:\/|$)/.test(new URL(t.url).pathname)
     && !t.url.includes('mbp_bg_sweep=1'));
   if (!targets.length) {
-    return { ok: false, reason: 'no_mb_tab', hint: '请先在浏览器打开并登录 bnds.managebac.cn 的学生工作区' };
+    return { ok: false, reason: 'no_mb_tab', hint: '请先在浏览器打开并登录你的 ManageBac 学生工作区（如 bnds.managebac.cn）' };
   }
   const priority = (tab) => tab.id === preferredId ? 2 : Number(Boolean(tab.active));
   targets.sort((a, b) => priority(b) - priority(a));
@@ -205,15 +205,15 @@ async function sweepCourseInTab(tabId, course) {
       const res = await chrome.tabs.sendMessage(tabId, { type: 'EXTRACT_CURRENT_RENDERED_PAGE' });
       if (res?.ok && String(res.classId || '') === targetId) {
         const score = (res.categories?.length || 0) * 10
-          + (res.overallPercent !== null && res.overallPercent !== undefined ? 5 : 0)
+          + (res.overallPercent != null || res.overallLetter ? 5 : 0)
           + (res.tasks?.length || 0);
         const bestScore = best
           ? (best.categories?.length || 0) * 10
-            + (best.overallPercent !== null && best.overallPercent !== undefined ? 5 : 0)
+            + (best.overallPercent != null || best.overallLetter ? 5 : 0)
             + (best.tasks?.length || 0)
           : -1;
         if (score >= bestScore) best = res;
-        if (Array.isArray(res.categories) && res.categories.length > 0) {
+        if (res.categories?.length || res.overallLetter) {
           break;
         }
       }
@@ -224,10 +224,10 @@ async function sweepCourseInTab(tabId, course) {
   }
 
   const hasCat = Array.isArray(best?.categories) && best.categories.length > 0;
-  const hasOverall = best?.overallPercent !== null && best?.overallPercent !== undefined;
+  const hasOverall = best?.overallPercent != null || Boolean(best?.overallLetter);
   return {
     id: targetId,
-    overallPercent: hasOverall ? best.overallPercent : null,
+    overallPercent: best?.overallPercent ?? null,
     overallLetter: best?.overallLetter || '',
     categories: hasCat ? best.categories : [],
     completionStats: best?.completionStats || null,
@@ -246,7 +246,8 @@ async function sweepCoursesInBgTab(rawCourses) {
   }
   const courses = (Array.isArray(rawCourses) ? rawCourses : [])
     .filter((c) => c && /^\d+$/.test(c.id) && isAllowedMbUrl(c.url)
-      && new URL(c.url).pathname === `/student/classes/${c.id}/core_tasks`);
+      && ['core_tasks', 'tasks', 'assessments'].some((route) =>
+        new URL(c.url).pathname === `/student/classes/${c.id}/${route}`));
   if (courses.length === 0) {
     return { ok: true, results: [], warnings: [], sweptCount: 0, recoveredCount: 0 };
   }
@@ -273,7 +274,7 @@ async function sweepCoursesInBgTab(rawCourses) {
       }
       const res = await sweepCourseInTab(bgSweepTabId, course);
       results.push(res);
-      if (res.categories.length > 0 || res.overallPercent !== null) {
+      if (res.categories.length > 0 || res.overallPercent !== null || res.overallLetter) {
         recoveredCount += 1;
       } else {
         warnings.push(`${course.name || course.id}: 后台标签页超时未提取到分类均分`);
@@ -351,7 +352,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await chrome.storage.local.set(patch);
         await ensureAutoSyncAlarm();
         const cfg = await getAutoSyncConfig();
-        const tabs = await chrome.tabs.query({ url: 'https://*.managebac.cn/*' });
+        const tabs = await chrome.tabs.query({ url: ['https://*.managebac.cn/*', 'https://*.managebac.com/*'] });
         for (const t of tabs) {
           if (t.id === bgSweepTabId) continue;
           chrome.tabs.sendMessage(t.id, {

@@ -1,4 +1,5 @@
 const WEB_URL = 'http://127.0.0.1:4321';
+const OFFLINE_HINT = '本地工作台未启动。请先使用完整包：安装 Node.js 20+，Windows 运行 start-windows.bat，macOS 在终端执行 sh start-macos.command；启动后再打开此弹窗。';
 
 function send(msg) {
   return new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false })));
@@ -8,6 +9,15 @@ function showMsg(text) {
   const el = document.getElementById('msg');
   el.textContent = text;
   el.classList.remove('hidden');
+}
+
+async function openWorkbench(path) {
+  const res = await send({ type: 'GET_POPUP_STATE' });
+  if (!res?.health?.online) {
+    showMsg(OFFLINE_HINT);
+    return;
+  }
+  chrome.tabs.create({ url: `${WEB_URL}${path}` });
 }
 
 function formatSyncTime(iso) {
@@ -49,16 +59,21 @@ async function refresh() {
   if (statsRow) statsRow.style.gridTemplateColumns = isNone ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)';
   if (uLbl) uLbl.textContent = isNone ? '当前 GPA' : '未加权 GPA';
 
-  document.getElementById('gpa-w').textContent = last.weightedGpa != null ? Number(last.weightedGpa).toFixed(2) : '—';
-  document.getElementById('gpa-u').textContent = last.unweightedGpa != null ? Number(last.unweightedGpa).toFixed(2) : '—';
+  const grades = online && 'unweightedGpa' in res.health ? res.health : last;
+  document.getElementById('gpa-w').textContent = grades.weightedGpa != null ? Number(grades.weightedGpa).toFixed(2) : '—';
+  document.getElementById('gpa-u').textContent = grades.unweightedGpa != null ? Number(grades.unweightedGpa).toFixed(2) : '—';
   document.getElementById('course-cnt').textContent = String(totalCourses);
 
   const metaEl = document.getElementById('sync-meta');
   if (report) {
-    const catCnt = report.coursesWithCategories ?? 0;
-    const totCnt = report.totalCourses ?? totalCourses;
-    const taskCnt = report.totalTasks ?? last.taskCount ?? 0;
-    const parts = [`含分类均分 ${catCnt}/${totCnt} 科`, `${taskCnt} 个任务`];
+    const courses = report.perCourse || report.courses || [];
+    const overall = report.coursesWithOverall ?? courses.filter(c => c.overallPercent != null || c.overallLetter).length;
+    const catCnt = report.coursesWithCategories ?? courses.filter(c => c.categoryCount > 0).length;
+    const totCnt = report.totalCourses ?? report.courseCount ?? totalCourses;
+    const taskCnt = report.totalTasks ?? report.taskCount ?? last.taskCount ?? 0;
+    const parts = [`${overall}/${totCnt} 科有总评`];
+    if (catCnt) parts.push(`${catCnt} 科有分类均分`);
+    parts.push(`${taskCnt} 个任务`);
     if (report.timetable) {
       const tt = report.timetable;
       parts.push(tt.source === 'manual' ? '使用手动课表' : tt.lessons
@@ -86,7 +101,7 @@ async function refresh() {
   }
 
   if (!online) {
-    showMsg('网页服务未启动（已显示本地缓存）。在终端运行 npm start 即可连接 http://127.0.0.1:4321。');
+    showMsg(OFFLINE_HINT);
   }
 }
 
@@ -112,7 +127,7 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
     await refresh();
     if (!result.ok) {
       showMsg(result.hint || (result.reason === 'server_offline'
-        ? '未连接本地服务，请启动工作台后重试。' : '同步未完成，请刷新 ManageBac 页面后重试。'));
+        ? OFFLINE_HINT : '同步未完成，请刷新 ManageBac 页面后重试。'));
       return;
     }
     const warnings = result.syncReport?.warnings || [];
@@ -125,15 +140,15 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
 });
 
 document.getElementById('btn-open').addEventListener('click', () => {
-  chrome.tabs.create({ url: WEB_URL });
+  openWorkbench('');
 });
 
 document.getElementById('btn-inbox').addEventListener('click', () => {
-  chrome.tabs.create({ url: `${WEB_URL}/#messages` });
+  openWorkbench('/#messages');
 });
 
 document.getElementById('btn-gpa').addEventListener('click', () => {
-  chrome.tabs.create({ url: `${WEB_URL}/#gpa-rules` });
+  openWorkbench('/#gpa-rules');
 });
 
 refresh();

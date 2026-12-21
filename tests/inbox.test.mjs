@@ -7,7 +7,9 @@ import vm from 'node:vm';
 import { createAppServer } from '../server/index.mjs';
 import { LocalStore } from '../server/store.mjs';
 import { buildInbox, filterInbox, mergeMessages, schoolLink } from '../shared/inbox.js';
-import { diffSnapshots } from '../shared/diff.js';
+import { diffSnapshots, classifyTaskBucket, parseDueMs } from '../shared/diff.js';
+import { TRACK_LABELS, courseTrack } from '../shared/courses.js';
+import { taskCollections, taskKind, getTimelineBucket } from '../shared/tasks.js';
 import * as grading from '../shared/grading.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 
@@ -189,7 +191,8 @@ test('科目卡片进入可刷新的独立路由，不在总览重复展示单�
       return el.innerHTML;
     };
     harness.route = parseRoute;
-  `, { ...grading, harness: api, state, location: { hash: '#gpa' }, buildInbox, schoolLink, classifyTaskBucket: () => 'later', resolveClassNow: () => null });
+  `, { ...grading, harness: api, state, location: { hash: '#gpa' }, buildInbox, schoolLink,
+    classifyTaskBucket, parseDueMs, taskCollections, taskKind, getTimelineBucket, TRACK_LABELS, courseTrack, resolveClassNow: () => null });
   const home = api.render('#gpa');
   assert.match(home, /href="#course\/10000101"/);
   assert.match(home, /href="#course\/a%2Fb%20%E4%B8%AD%E6%96%87"/);

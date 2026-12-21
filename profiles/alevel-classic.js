@@ -1,16 +1,15 @@
-/**
- * Profile Blueprint: A-Level / IGCSE (Classic & New UI)
- */
-export const ALEVEL_CLASSIC_PROFILE = {
+import { withProgrammeRules } from './programme.js';
+
+export const ALEVEL_CLASSIC_PROFILE = withProgrammeRules({
   id: 'alevel-classic',
-  name: 'A-Level / IGCSE · A*–U / 9–1',
-  shortName: 'A-Level / IGCSE',
-  status: 'planned',
+  name: 'A-Level / AS / IGCSE · A*–U',
+  shortName: 'A-Level',
+  status: 'active',
   region: 'managebac.cn / managebac.com',
-  uiGeneration: 'Classic / New UI',
+  uiGeneration: '学生工作区',
   curriculum: 'Cambridge / Edexcel A-Level & IGCSE',
-  description: '规划中：按 Paper / Component 权重核算 Mock 与 PUM 预测等级。',
-  defaultOrigin: 'https://www.managebac.com',
+  description: '识别 A-Level、AS 和 IGCSE 课程。按 A*–U 等级或百分比估算 4.0 制绩点，可按校规修改。',
+  defaultOrigin: 'https://bnds.managebac.cn',
   hostPatterns: ['https://*.managebac.cn/*', 'https://*.managebac.com/*'],
   features: {
     taskCategoryAverages: true,
@@ -34,4 +33,4 @@ export const ALEVEL_CLASSIC_PROFILE = {
     ],
     trackBonuses: {},
   },
-};
+}, { alevel: '#0D9488', as: '#2563EB', igcse: '#7C3AED' });

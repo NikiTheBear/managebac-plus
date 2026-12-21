@@ -2,7 +2,9 @@
  * ManageBac+ 独立本地 Web 工作台
  * 零框架、零构建依赖，直接从本地 API (/api/state + SSE /api/stream) 同步状态并调用 /shared/* 引擎。
  */
-import { classifyTaskBucket, isNotAssessed } from '/shared/diff.js';
+import { classifyTaskBucket, isNotAssessed, parseDueMs } from '/shared/diff.js';
+import { taskCollections, taskKind, getTimelineBucket } from '/shared/tasks.js';
+import { TRACK_LABELS, courseTrack } from '/shared/courses.js';
 import { buildInbox, schoolLink } from '/shared/inbox.js';
 import { renderInbox } from './inbox.js';
 import {
@@ -27,10 +29,10 @@ const TAB_META = {
   gpa: ['GPA 与算分', '查看各科成绩，模拟期末分数对 GPA 的影响'],
   course: ['科目详情', '本课作业、消息与成绩模拟'],
   messages: ['消息中心', '汇总学校通知、班级消息和作业反馈。已读和收藏只保存在本机。'],
-  tasks: ['作业与 DDL', '自解释任务卡片、14 天压力热力条与月历管理'],
+  tasks: ['作业与 DDL', '点击统计卡筛选任务，按截止时间查看作业'],
   schedule: ['智能课表', '今日与明日轮换雷达、周课表视图与一键导入/排课'],
   history: ['变动与趋势', '每日 GPA 趋势、各科彩色标尺与高信噪比成绩变动'],
-  'gpa-rules': ['GPA 规则配置', '零代码配置任意学校评分规则，实时沙盒试算并支持 JSON 导入导出分享'],
+  'gpa-rules': ['课程体系与 GPA 规则', '选择 AP / A-Level / IB DP 课程体系，核对分界线与绩点，实时试算并支持 JSON 导入导出分享'],
 };
 
 const ui = {
@@ -42,6 +44,8 @@ const ui = {
   nonGpaExpanded: true,
   taskView: 'timeline',
   taskDayFilter: null,
+  taskWeekOnly: false,
+  pressureOpen: globalThis.innerWidth > 860,
   taskCourse: 'all',
   taskQuickFilter: 'all',
   taskQuery: '',
@@ -54,6 +58,7 @@ const ui = {
   ttEditOpen: false,
   schedSettingsOpen: false,
   rulesDraft: null,
+  ruleOverrides: {},
   rulesTargetGpa: null,
   rulesUseWeighted: true,
   rulesDirty: false,
@@ -62,8 +67,6 @@ const ui = {
   ssePendingUpdate: false,
 };
 
-const TRACK_KEYS = ['ap', 'preap', 'dd', 'cncc'];
-const TRACK_LABELS = { ap: 'AP', preap: 'PreAP', dd: 'DD', cncc: 'CNCC' };
 const WD_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
 
 const GRADE_EVENT_TYPES = new Set([
@@ -75,8 +78,10 @@ const GRADE_EVENT_TYPES = new Set([
 ]);
 
 const TPL_META = [
-  { key: 'blank_custom', title: '空白填空模板', desc: '全部留空，严格按学校手册逐项填写' },
   { key: 'bnds_ref_43', title: 'BNDS 官方 4.3 (无加权 · .5进位)', desc: 'A+ 95=4.3 / A 90=4.0 / A- 85=3.75 / B 80=3.5 / C 70=3.0 / D 60=2.0' },
+  { key: 'alevel_40', title: 'A-Level · 4.0 制', desc: 'AL / AS / IGCSE · A*–U 等级或百分比' },
+  { key: 'ibdp_7', title: 'IB DP · 7 分制', desc: 'HL / SL · 1–7 分，默认排除 CAS、EE、TOK' },
+  { key: 'blank_custom', title: '空白填空模板', desc: '全部留空，按学校手册逐项填写' },
   { key: 'us_40', title: '美高标准 4.0', desc: 'AP +1.0 / PreAP +0.5 · 经典 4.0' },
   { key: 'table_example', title: '独立加权表范例', desc: '每档位独立配置各轨道加权绩点' },
 ];
@@ -206,21 +211,9 @@ function isTaskActive(task, localDoneMap = {}, now = new Date()) {
   return classifyTaskBucket(task, localDoneMap, now) !== 'done';
 }
 
-function getTimelineBucket(task, localDoneMap = {}, now = new Date()) {
-  const base = classifyTaskBucket(task, localDoneMap, now);
-  if (base === 'done') return 'done';
-  if (base === 'overdue') return 'overdue';
-  if (!task.dueDate) return 'later';
-  const diffH = (new Date(task.dueDate).getTime() - now.getTime()) / 3600000;
-  if (!Number.isFinite(diffH)) return 'later';
-  if (diffH <= 48) return 'soon48';
-  if (diffH <= 24 * 7) return 'week';
-  return 'later';
-}
-
 function formatRichCountdown(isoDate, todayKey = getTodayDayKey(), now = new Date()) {
   if (!isoDate) return { text: '待定', level: 'muted' };
-  const d = new Date(isoDate);
+  const d = new Date(parseDueMs(isoDate));
   if (Number.isNaN(d.getTime())) return { text: '待定', level: 'muted' };
   const diffMs = d.getTime() - now.getTime();
   if (diffMs < 0) return { text: '🔥 已逾期', level: 'danger' };
@@ -243,7 +236,7 @@ function formatRichCountdown(isoDate, todayKey = getTodayDayKey(), now = new Dat
 function formatDueWithWeekday(task) {
   const isoDate = task?.dueDate;
   if (!isoDate) return '未定';
-  const d = new Date(isoDate);
+  const d = new Date(parseDueMs(isoDate));
   if (Number.isNaN(d.getTime())) return '未定';
   const day = fmtDayShort(toLocalDayKey(d));
   const wd = `周${WD_NAMES[d.getDay()]}`;
@@ -279,14 +272,6 @@ function resolveTaskCategoryWeight(task, course) {
     if (fuzzy && toNum(fuzzy.weight, null) > 0) return toNum(fuzzy.weight, null);
   }
   return null;
-}
-
-function isSummativeTask(task) {
-  return String(task?.typeTag || '').toLowerCase().includes('summative');
-}
-
-function isFormativeTask(task) {
-  return String(task?.typeTag || '').toLowerCase().includes('formative');
 }
 
 function isHighSignalGradeEvent(ev) {
@@ -562,10 +547,12 @@ async function api(path, options = {}) {
 function syncRulesDraftFromState() {
   if (!appState?.settings) return;
   ui.rulesDraft = deepClone(appState.settings.gpaRules || { name: '自定义规则', bands: [], tracks: {} });
+  ui.ruleOverrides = {};
   ui.rulesTargetGpa = toNum(appState.settings.targetGpa, 4.0);
   ui.rulesUseWeighted = appState.settings.useWeightedGpa !== false;
   ui.rulesDirty = false;
-  ui.activeTplKey = null;
+  ui.activeTplKey = Object.entries(appState.gpaRuleTemplates || {}).find(([, template]) =>
+    template.profileId === ui.rulesDraft.profileId && template.name === ui.rulesDraft.name)?.[0] || null;
 }
 
 async function loadState({ forceResetDraft = false, silent = false } = {}) {
@@ -733,7 +720,7 @@ function renderBanners() {
   } else if (!setupCompleted && ui.tab === 'gpa') {
     rulesBanner.classList.remove('hidden');
     rulesBanner.innerHTML = `
-      <span>首次使用请确认一次你的学校 GPA 规则，点击「保存并完成配置」后配置入口会自动隐藏（双击左上角 <code>M+</code> 或按 <code>⌘⇧G</code> 可随时唤出）。</span>
+      <span>请先选择 AP、A-Level 或 IB DP 课程体系，再核对学校的换算规则。</span>
       <button class="btn btn-xs btn-primary" id="banner-go-rules" type="button">去配置 GPA 规则</button>
     `;
     rulesBanner.querySelector('#banner-go-rules')?.addEventListener('click', () => goTab('gpa-rules'));
@@ -770,11 +757,6 @@ function renderShell() {
     if (current) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
-  const navRulesBtn = document.getElementById('nav-gpa-rules');
-  if (navRulesBtn) {
-    navRulesBtn.classList.toggle('hidden', isGpaSetupCompleted(settings) && ui.tab !== 'gpa-rules');
-  }
-
   const [title, sub] = TAB_META[ui.tab] || TAB_META.home;
   const activeName = ui.tab === 'course' && dataset.courses.find(c => c.id === ui.selectedCourseId)?.name;
   document.getElementById('page-title').textContent = activeName || title;
@@ -807,7 +789,7 @@ function renderShell() {
     st.textContent = '请通过扩展同步';
   }
 
-  const urgentDdl = (dataset.tasks || []).filter((t) => ['overdue', 'today'].includes(classifyTaskBucket(t, settings.localDone))).length;
+  const urgentDdl = (dataset.tasks || []).filter((t) => ['overdue', 'soon48'].includes(getTimelineBucket(t, settings.localDone))).length;
   const ddlBadge = document.getElementById('nav-ddl-count');
   ddlBadge.textContent = String(urgentDdl);
   ddlBadge.classList.toggle('hidden', urgentDdl === 0);
@@ -839,8 +821,8 @@ function renderEmptyOnboarding(el) {
         </div>
         <div class="step-box">
           <div class="step-n">STEP 02</div>
-          <div class="step-t">打开 BNDS 页面</div>
-          <div class="step-d">登录 <code>bnds.managebac.cn</code> 任意工作台或课程页面</div>
+          <div class="step-t">打开 ManageBac 页面</div>
+          <div class="step-d">登录你所在学校的 ManageBac 学生工作区（例如 <code>bnds.managebac.cn</code> 或 <code>*.managebac.com</code>）</div>
         </div>
         <div class="step-box">
           <div class="step-n">STEP 03</div>
@@ -1051,13 +1033,11 @@ function renderHomeTab(el) {
   });
   const unreadWindowIds = windowEvents.filter((e) => !e.read && e.id).map((e) => e.id);
 
-  const upcomingAll = (dataset.tasks || [])
-    .filter((t) => {
-      if (!isTaskActive(t, settings.localDone, now) || !t.dueDate) return false;
-      const ts = new Date(t.dueDate).getTime();
-      return Number.isFinite(ts) && ts >= nowMs && ts <= nowMs + windowMs;
-    })
-    .sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
+  const { lists: pendingLists, buckets } = taskCollections(dataset.tasks || [], { localDone: settings.localDone, now });
+  const upcomingAll = pendingLists.all.filter(t => {
+    const ts = parseDueMs(t.dueDate);
+    return ts >= nowMs && ts <= nowMs + windowMs;
+  });
   const upcomingTop3 = upcomingAll.slice(0, 3);
 
   const presets = [
@@ -1099,22 +1079,9 @@ function renderHomeTab(el) {
     qRadarPillCls = '';
   }
 
-  const urgentTasks = (dataset.tasks || [])
-    .filter((t) => {
-      if (!isTaskActive(t, settings.localDone, now)) return false;
-      const b = getTimelineBucket(t, settings.localDone, now);
-      return b === 'overdue' || b === 'soon48';
-    })
-    .sort((a, b) => {
-      const aOver = classifyTaskBucket(a, settings.localDone, now) === 'overdue' ? 0 : 1;
-      const bOver = classifyTaskBucket(b, settings.localDone, now) === 'overdue' ? 0 : 1;
-      if (aOver !== bOver) return aOver - bOver;
-      const ta = a.dueDate ? new Date(a.dueDate).getTime() : 9e15;
-      const tb = b.dueDate ? new Date(b.dueDate).getTime() : 9e15;
-      return ta - tb;
-    });
+  const urgentTasks = pendingLists.soon48;
   const soonestTask = urgentTasks[0] || null;
-  const overdueCount = urgentTasks.filter((t) => classifyTaskBucket(t, settings.localDone, now) === 'overdue').length;
+  const overdueCount = urgentTasks.filter(t => buckets.get(t) === 'overdue').length;
   const soon48Count = urgentTasks.length - overdueCount;
 
   const topRoi = rulesOk ? (portfolio.opportunities?.[0] || null) : null;
@@ -1150,7 +1117,7 @@ function renderHomeTab(el) {
                   ${!rulesOk ? '<button class="btn btn-xs hero-edit-rules-btn" id="home-go-rules" type="button">配置 GPA 规则</button>' : ''}
                 </div>
                 <div class="home-gpa-chips">
-                  <span class="hero-pill">📊 均分 ${avgPctIncluded !== null ? fmtPct(avgPctIncluded, rules) : '—'}</span>
+                  ${avgPctIncluded === null ? '' : `<span class="hero-pill">📊 百分制均分 ${fmtPct(avgPctIncluded, rules)}</span>`}
                   <span class="hero-pill">🎓 已计分 ${scoredCourses.length} 门 · ${scoredCredits} 学分</span>
                   ${targetGapText ? `<span class="hero-pill ${portfolio.gpaGap <= 0 ? 'ok' : ''}">${esc(targetGapText)}</span>` : ''}
                 </div>
@@ -1255,12 +1222,14 @@ function renderHomeTab(el) {
               </div>
               ${upcomingTop3.map((t) => {
                 const course = courseById.get(t.courseId);
-                const theme = getSubjectTheme(t.courseName || course?.name || '', course?.track || '');
+                const courseName = course?.name || t.courseName || '未标课程';
+                const theme = getSubjectTheme(courseName, course?.track || '');
                 const cd = formatRichCountdown(t.dueDate, todayKey, now);
                 const cdCls = cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : (cd.level === 'info' ? 'pill-info' : ''));
                 return `
-                  <button type="button" class="home-upcoming-row" data-home-go-tasks="1">
+                  <button type="button" class="home-upcoming-row" data-home-go-tasks="${esc(t.courseId || 'all')}" data-home-day="${toLocalDayKey(t.dueDate)}">
                     <span class="home-upcoming-dot" style="background:${esc(theme.accent)};"></span>
+                    <span class="home-upcoming-course" title="${esc(courseName)}">${esc(shortCourseName(courseName, 14))}</span>
                     <span class="home-upcoming-title" title="${esc(t.title)}">${esc(t.title)}</span>
                     <span class="pill ${cdCls}" style="flex-shrink:0;">${esc(cd.text)}</span>
                   </button>
@@ -1313,7 +1282,7 @@ function renderHomeTab(el) {
             <div class="home-quick-val">
               ${!rulesOk
                 ? '待配置 GPA 规则'
-                : (topRoi ? esc(shortCourseName(topRoi.courseName, 20)) : '已计分课程均已登顶')}
+                : (topRoi ? esc(shortCourseName(topRoi.courseName, 20)) : '暂无可反推的提分机会')}
             </div>
             <div class="home-quick-sub">
               ${!rulesOk
@@ -1332,10 +1301,10 @@ function renderHomeTab(el) {
   el.querySelector('#home-go-gpa')?.addEventListener('click', () => goTab('gpa'));
   el.querySelector('#home-go-history')?.addEventListener('click', () => goTab('history'));
   el.querySelector('#home-quick-schedule')?.addEventListener('click', () => goTab('schedule'));
-  el.querySelector('#home-quick-tasks')?.addEventListener('click', () => goTab('tasks'));
-  el.querySelector('#home-upcoming-more')?.addEventListener('click', () => goTab('tasks'));
+  el.querySelector('#home-quick-tasks')?.addEventListener('click', () => openTasks(urgentTasks.length ? 'soon48' : 'all'));
+  el.querySelector('#home-upcoming-more')?.addEventListener('click', () => openTasks());
   el.querySelectorAll('[data-home-go-tasks]').forEach((b) => {
-    b.addEventListener('click', () => goTab('tasks'));
+    b.addEventListener('click', () => openTasks('all', b.dataset.homeGoTasks, b.dataset.homeDay));
   });
   el.querySelector('#home-quick-roi')?.addEventListener('click', (e) => {
     const cid = e.currentTarget.dataset.homeRoi;
@@ -1448,14 +1417,15 @@ function renderGpaTab(el) {
     return vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
   })();
 
-  const hasAnyFinalSim = primaryResults.some((r) => hasCourseSim(simulations[r.course.id]));
+  const simulatable = primaryResults.filter(r => r.canSimulate);
+  const hasAnyFinalSim = simulatable.some((r) => hasCourseSim(simulations[r.course.id]));
   const maxGpa = Math.max(0.1, toNum(rules?.maxGpa, 4.3) || 4.3);
   const baseGpaVal = basePortfolio.primaryGpa;
   const simGpaVal = portfolio.primaryGpa;
   const simDelta = rulesOk && baseGpaVal !== null && simGpaVal !== null ? simGpaVal - baseGpaVal : null;
   const gaugeCirc = 2 * Math.PI * 52;
-  const gaugeTargetVal = rulesOk ? (hasAnyFinalSim ? (simGpaVal ?? 0) : (baseGpaVal ?? 0)) : 0;
-  const gaugePct = Math.max(0, Math.min(1, gaugeTargetVal / maxGpa));
+  const gaugeTargetVal = hasAnyFinalSim ? simGpaVal : baseGpaVal;
+  const gaugePct = rulesOk ? Math.max(0, Math.min(1, (gaugeTargetVal ?? 0) / maxGpa)) : 0;
   const gaugeOffset = gaugeCirc * (1 - gaugePct);
 
   // Next-Class Radar chip
@@ -1514,32 +1484,17 @@ function renderGpaTab(el) {
   const now = new Date();
   const todayKey = getTodayDayKey();
   const courseById = new Map((dataset.courses || []).map((c) => [c.id, c]));
-  const urgentTop4 = (dataset.tasks || [])
-    .filter((t) => isTaskActive(t, settings.localDone, now))
-    .sort((a, b) => {
-      const aOver = classifyTaskBucket(a, settings.localDone, now) === 'overdue' ? 0 : 1;
-      const bOver = classifyTaskBucket(b, settings.localDone, now) === 'overdue' ? 0 : 1;
-      if (aOver !== bOver) return aOver - bOver;
-      const aSum = isSummativeTask(a) ? 0 : 1;
-      const bSum = isSummativeTask(b) ? 0 : 1;
-      if (aSum !== bSum) return aSum - bSum;
-      const ta = a.dueDate ? new Date(a.dueDate).getTime() : 9e15;
-      const tb = b.dueDate ? new Date(b.dueDate).getTime() : 9e15;
-      return ta - tb;
-    })
-    .slice(0, 4);
+  const urgentTop4 = taskCollections(dataset.tasks || [], { localDone: settings.localDone, now }).lists.all.slice(0, 4);
 
   const roiTop3 = rulesOk
     ? portfolio.opportunities.slice(0, 3)
     : [];
 
-  // Course cards grouped by track
-  const groups = [
-    { key: 'ap', label: 'AP 课程', items: primaryResults.filter((r) => r.track === 'ap') },
-    { key: 'preap_dd', label: 'PreAP · DD 课程', items: primaryResults.filter((r) => r.track === 'preap' || r.track === 'dd') },
-    { key: 'cncc', label: 'CNCC 课程', items: primaryResults.filter((r) => r.track === 'cncc') },
-    { key: 'other', label: '其他', items: primaryResults.filter((r) => !TRACK_KEYS.includes(r.track)) },
-  ].filter((g) => g.items.length > 0);
+  const groups = [...new Set([...Object.keys(rules.tracks || {}), ...primaryResults.map(r => r.track)])]
+    .map(key => ({
+      key, label: (rules.tracks?.[key]?.label || TRACK_LABELS[key] || key) + ' 课程',
+      items: primaryResults.filter(r => r.track === key),
+    })).filter(group => group.items.length);
 
   const renderCourseCardHtml = (r) => {
     const theme = getSubjectTheme(r.course.name, r.track);
@@ -1560,7 +1515,9 @@ function renderGpaTab(el) {
       : '';
 
     let verdictHtml = '<span class="cc-verdict">不计入 GPA</span>';
-    if (r.includeInGpa && pct === null) {
+    if (r.includeInGpa && r.unweightedPoint !== null && r.gradeSource !== 'percent' && !r.hasSimulation) {
+      verdictHtml = `<span class="cc-verdict">${r.gradeSource === 'manual' ? '手动等级' : 'ManageBac 总评'} · ${esc(r.currentBand.label)}</span>`;
+    } else if (r.includeInGpa && pct === null) {
       verdictHtml = '<span class="cc-verdict">暂无成绩，暂不计入 GPA</span>';
     } else if (r.includeInGpa) {
       const tLbl = esc(r.targetLabel || '目标');
@@ -1592,12 +1549,12 @@ function renderGpaTab(el) {
         </div>
         <div class="cc-score-row">
           <div class="cc-score-main">
-            <div class="cc-score">${fmtPct(pct, rules)}</div>
-            <span class="pill" style="background:${hexToRgba(bandColor, 0.16)};color:${bandColor};font-weight:780;">${esc(r.effectiveBand?.label || '—')}</span>
+            <div class="cc-score">${pct === null ? esc(r.effectiveBand.label) : fmtPct(pct, rules)}</div>
+            ${pct === null ? '' : `<span class="pill" style="background:${hexToRgba(bandColor, 0.16)};color:${bandColor};font-weight:780;">${esc(r.effectiveBand.label)}</span>`}
           </div>
           ${gpVal !== null ? `<span class="cc-gp">绩点 ${fmtGpa(gpVal, rules)}</span>` : ''}
         </div>
-        <div class="progress"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%;"></i></div>
+        ${pct === null ? '' : `<div class="progress"><i style="width:${Math.max(0, Math.min(100, pct))}%;"></i></div>`}
         ${catChips ? `<div class="cc-cats">${catChips}${extraCats}</div>` : ''}
         <div class="cc-verdict-row">
           ${verdictHtml}
@@ -1670,11 +1627,11 @@ function renderGpaTab(el) {
             </span>
           </div>
           <div class="hero-pills">
-            <span class="hero-pill">📊 均分 ${avgPctIncluded !== null ? fmtPct(avgPctIncluded, rules) : '—'}</span>
+            ${avgPctIncluded === null ? '' : `<span class="hero-pill">📊 百分制均分 ${fmtPct(avgPctIncluded, rules)}</span>`}
             <span class="hero-pill">🎓 ${basePortfolio.totalCredits} 学分 · ${gradedCount} 门计分</span>
             ${checkedCount > 0
               ? `<span class="hero-pill ${mismatchCount === 0 ? 'ok' : 'warn'}">${mismatchCount === 0 ? `✓ ${matchedCount}/${checkedCount} 与 MB 一致` : `⚠ ${mismatchCount} 门权重偏差`}</span>`
-              : '<span class="hero-pill">等待 MB 总评核对</span>'}
+              : ''}
             ${rulesOk && portfolio.gpaGap !== null
               ? `<span class="hero-pill ${portfolio.gpaGap <= 0 ? 'ok' : ''}">${portfolio.gpaGap <= 0 ? `🏆 已达目标 ${fmtInputVal(portfolio.targetGpa)}` : `🎯 距目标 ${fmtInputVal(portfolio.targetGpa)} 差 ${fmtGpa(Math.abs(portfolio.gpaGap), rules)}`}</span>`
               : ''}
@@ -1686,17 +1643,17 @@ function renderGpaTab(el) {
 
         <div class="hero-side">
           ${radarHtml}
-          ${isGpaSetupCompleted(settings) ? '' : '<button class="btn btn-xs hero-edit-rules-btn" id="kpi-edit-rules" type="button">配置 GPA 规则</button>'}
+          <button class="btn btn-xs hero-edit-rules-btn" id="kpi-edit-rules" type="button">课程体系与 GPA 规则</button>
         </div>
       </section>
 
       <!-- Today Command Strip -->
       <div class="cmd-strip">
-        <section class="cmd-card" aria-label="近期紧急 DDL Top 4">
+        <section class="cmd-card" aria-label="最近截止的作业">
           <div class="cmd-head">
             <div class="cmd-title-wrap">
               <span class="cmd-accent-dot warn" aria-hidden="true"></span>
-              <h2 class="card-title">近期紧急 DDL Top 4</h2>
+              <h2 class="card-title">最近截止的作业</h2>
             </div>
             <button class="btn btn-xs" id="cmd-view-all-tasks" type="button">查看全部 →</button>
           </div>
@@ -1708,15 +1665,16 @@ function renderGpaTab(el) {
                   const url = safeUrl(t.url);
                   const cdCls = cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : (cd.level === 'info' ? 'pill-info' : ''));
                   const course = courseById.get(t.courseId);
-                  const theme = getSubjectTheme(t.courseName || course?.name || '', course?.track || '');
-                  const kindBadge = isSummativeTask(t)
+                  const courseName = course?.name || t.courseName || '未标课程';
+                  const theme = getSubjectTheme(courseName, course?.track || '');
+                  const kindBadge = taskKind(t) === 'summative'
                     ? '<span class="pill pill-warn">⭐ 计分</span>'
-                    : (isFormativeTask(t) ? '<span class="pill pill-info">📝 练习</span>' : '');
+                    : (taskKind(t) === 'formative' ? '<span class="pill pill-info">📝 练习</span>' : '<span class="pill">普通</span>');
                   return `
                     <div class="cmd-row ${url ? 'cmd-row-link' : ''}" style="${subjectStyleVars(theme)}">
                       <div class="cmd-row-main">
                         <div class="cmd-row-top">
-                          <span class="subj-pill">${theme.icon} ${esc(shortCourseName(t.courseName || '课程', 12))}</span>
+                          <span class="subj-pill">${theme.icon} ${esc(shortCourseName(courseName, 12))}</span>
                           ${url
                             ? `<a class="cmd-item-link" href="${esc(url)}" target="_blank" rel="noreferrer" title="${esc(t.title)}"><span class="cmd-item-title">${esc(t.title)}</span>${EXT_LINK_SVG}</a>`
                             : `<span class="cmd-item-title" title="${esc(t.title)}">${esc(t.title)}</span>`}
@@ -1746,7 +1704,7 @@ function renderGpaTab(el) {
           ${!rulesOk
             ? '<div class="cmd-empty">配置 GPA 规则后自动识别最划算提分机会</div>'
             : (roiTop3.length === 0
-              ? '<div class="cmd-empty">🏆 当前已计分课程均已达最高档，继续保持！</div>'
+              ? '<div class="cmd-empty">🏆 暂无可按百分比反推的提分机会</div>'
               : `<div class="cmd-list">
                   ${roiTop3.map((o) => {
                     const theme = getSubjectTheme(o.courseName, o.track);
@@ -1785,7 +1743,9 @@ function renderGpaTab(el) {
         <div class="stack">
           ${groups.length === 0
             ? '<div class="muted">当前暂无计入 GPA 的学术课程，可展开下方其他课程重新勾选计入。</div>'
-            : groups.map((g) => `
+            : settings.profileId !== 'bnds-ap-newui'
+              ? `<div class="course-grid">${groups.flatMap(g => g.items).map(renderCourseCardHtml).join('')}</div>`
+              : groups.map((g) => `
               <div class="track-group">
                 <div class="track-group-head">
                   <span>${esc(g.label)}</span>
@@ -1813,7 +1773,7 @@ function renderGpaTab(el) {
         </div>
       </div>
 
-      <!-- Flagship All-in-One Final Sprint Simulator -->
+      ${simulatable.length === 0 ? '' : `
       <section class="sim-sprint-card" id="sprint-simulator" aria-label="全科期末总分模拟器">
         <div class="sprint-head">
           <div>
@@ -1846,7 +1806,7 @@ function renderGpaTab(el) {
         </div>
 
         <div class="sprint-list">
-          ${primaryResults.map((r) => {
+          ${simulatable.map((r) => {
             const theme = getSubjectTheme(r.course.name, r.track);
             const bRes = baseByCourse.get(r.course.id) || r;
             const simObj = simulations[r.course.id] || {};
@@ -1891,7 +1851,7 @@ function renderGpaTab(el) {
             `;
           }).join('')}
         </div>
-      </section>
+      </section>`}
 
     </div>
   `;
@@ -1899,7 +1859,7 @@ function renderGpaTab(el) {
   // Event bindings
   el.querySelector('#hero-radar-btn')?.addEventListener('click', () => goTab('schedule'));
   el.querySelector('#kpi-edit-rules')?.addEventListener('click', () => goTab('gpa-rules'));
-  el.querySelector('#cmd-view-all-tasks')?.addEventListener('click', () => goTab('tasks'));
+  el.querySelector('#cmd-view-all-tasks')?.addEventListener('click', () => openTasks());
   for (const btn of el.querySelectorAll('[data-focus-roi], [data-sprint-tune]')) {
     btn.addEventListener('click', () => goTab(courseHref(btn.dataset.focusRoi || btn.dataset.sprintTune)));
   }
@@ -1996,7 +1956,7 @@ function renderGpaTab(el) {
       return;
     }
     const nextSims = deepClone(appState.simulations || {});
-    for (const r of primaryResults) {
+    for (const r of simulatable) {
       const scid = r.course.id;
       if (r.finalWeight > 0) {
         const bRes = baseByCourse.get(scid) || r;
@@ -2076,7 +2036,8 @@ function renderCoursePage(el) {
   const latest = unread[0] || messages[0];
   const classPath = dataset.source === 'live' && /^\d+$/.test(cid)
     ? schoolLink(dataset.schoolOrigin, `/student/classes/${cid}`) : '';
-  const noGrade = active.currentPercent === null && !active.categories.length;
+  const noGrade = !active.canSimulate && active.unweightedPoint === null;
+  const gradeInfo = active.gradeSource === 'manual' ? '手动等级' : 'ManageBac 总评';
 
   el.innerHTML = `
     <div class="stack course-page" style="${subjectStyleVars(activeTheme)}">
@@ -2093,7 +2054,7 @@ function renderCoursePage(el) {
       <section class="card course-summary" aria-label="本课概览">
         <div class="course-mark">
           <span class="muted">当前总评</span>
-          <strong>${noGrade ? '待出分' : fmtPct(active.currentPercent, rules)} ${active.currentPercent !== null ? esc(active.currentBand.label) : ''}</strong>
+          <strong>${noGrade ? '待出分' : `${active.currentPercent !== null ? fmtPct(active.currentPercent, rules) + ' ' : ''}${esc(active.currentBand.label)}`}</strong>
           <span>${active.includeInGpa ? `${active.credits} 学分` : '不计入 GPA'}</span>
         </div>
         <button type="button" id="course-tasks" class="course-summary-item">
@@ -2120,7 +2081,7 @@ function renderCoursePage(el) {
               ${active.matchesOfficial === false ? `<span class="pill pill-warn">MB 官方 ${fmtPct(active.officialPercent, rules)}（请核对权重）</span>` : ''}
             </div>
             <div class="muted" style="margin-top:6px;">
-              ${noGrade ? '暂时没有总评或分类成绩，出分后即可试算。' : `已出分权重 ${active.earnedWeight}% / ${active.totalWeight}% · 模拟分类 <strong>${esc(active.finalCategoryName)} (${active.finalWeight}%)</strong>`}
+              ${noGrade ? '暂时没有总评，可手动选择等级。' : !active.canSimulate ? `${gradeInfo} ${esc(active.currentBand.label)} · 绩点 ${fmtGpa(coursePointOf(active, portfolio, settings), rules)}。有百分比后可模拟期末成绩。` : `已出分权重 ${active.earnedWeight}% / ${active.totalWeight}% · 模拟分类 <strong>${esc(active.finalCategoryName)} (${active.finalWeight}%)</strong>`}
               ${active.simulatedFinal !== null ? ` · <span style="color:var(--accent-ink);font-weight:650;">已锁定模拟期末 ${fmtPct(active.simulatedFinal, rules)}</span>` : ''}
             </div>
           </div>
@@ -2136,6 +2097,9 @@ function renderCoursePage(el) {
                 <input type="number" id="co-bonus" step="0.05" min="0" max="2" value="${active.bonus}" style="width:62px;" />
               </label>
             ` : ''}
+            <label class="inline-field">总评
+              <select id="co-grade">${gradeOptions(rules.bands, settings.courseOverrides?.[cid]?.gradeLabel)}</select>
+            </label>
             <label class="inline-field">目标
               <select id="co-target">
                 ${(rules?.bands || []).filter((b) => b.label).map((b) => `
@@ -2147,7 +2111,7 @@ function renderCoursePage(el) {
           </div>
         </div>
 
-        ${noGrade ? '' : `<div class="grid-calc">
+        ${!active.canSimulate ? '' : `<div class="grid-calc">
           <div class="stack">
             <div>
               <div class="row-between" style="margin-bottom:8px;">
@@ -2332,11 +2296,7 @@ function renderCoursePage(el) {
   el.querySelector('#course-switch').addEventListener('change', e => {
     goTab(courseHref(e.target.value), { replace: true });
   });
-  el.querySelector('#course-tasks').addEventListener('click', () => {
-    Object.assign(ui, { taskCourse: cid, taskQuickFilter: 'all', taskQuery: '', taskDayFilter: null,
-      taskView: pending.length ? 'timeline' : 'archive', addTaskOpen: false });
-    goTab('tasks');
-  });
+  el.querySelector('#course-tasks').addEventListener('click', () => openTasks(pending.length ? 'all' : 'done', cid));
   const saveOverride = (patch) => {
     const cur = settings.courseOverrides?.[cid] || {};
     patchSettings({ courseOverrides: { [cid]: { ...cur, ...patch } } });
@@ -2344,6 +2304,7 @@ function renderCoursePage(el) {
   el.querySelector('#co-include')?.addEventListener('change', (e) => saveOverride({ includeInGpa: e.target.checked }));
   el.querySelector('#co-credits')?.addEventListener('change', (e) => saveOverride({ credits: toNum(e.target.value, 1) || 1 }));
   el.querySelector('#co-bonus')?.addEventListener('change', (e) => saveOverride({ bonus: toNum(e.target.value, 0) ?? 0 }));
+  el.querySelector('#co-grade')?.addEventListener('change', (e) => saveOverride({ gradeLabel: e.target.value }));
   el.querySelector('#co-target')?.addEventListener('change', (e) => saveOverride({ targetLabel: e.target.value }));
   el.querySelector('#co-reset')?.addEventListener('click', () => {
     patchSettings({ courseOverrides: { [cid]: null } });
@@ -2527,165 +2488,123 @@ function renderCoursePage(el) {
 }
 
 /* ==================== TAB 2: 作业与 DDL (#tasks) ==================== */
+const TASK_CARDS = [
+  { key: 'all', label: '全部待办', hint: '所有类型', icon: 'M8 6h13M8 12h13M8 18h13M3 6h.5M3 12h.5M3 18h.5' },
+  { key: 'soon48', label: '紧急 / 逾期', hint: '48 小时内及逾期', icon: 'M13 2 4 14h7l-1 8 10-12h-8z' },
+  { key: 'summative', label: '计分任务', hint: 'Summative', icon: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3L7.5 14 3 9.6l6.2-.9z' },
+  { key: 'formative', label: '平时练习', hint: 'Formative', icon: 'M15 5l4 4M4 16 17 3a2 2 0 0 1 4 4L8 20l-5 1zM13 21h8' },
+  { key: 'generic', label: '普通任务', hint: 'Generic', icon: 'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4' },
+  { key: 'done', label: '已完成', hint: '含已提交和出分', icon: 'M22 12a10 10 0 1 1-4-8M8 11l4 4 10-11' },
+];
+const TASK_TYPES = { summative: '计分', formative: '练习', generic: '普通' };
+
+function openTasks(filter = 'all', course = 'all', day = null) {
+  Object.assign(ui, {
+    taskCourse: course, taskQuickFilter: filter, taskQuery: '', taskDayFilter: day,
+    taskWeekOnly: false, taskView: 'timeline', addTaskOpen: false,
+  });
+  goTab('tasks');
+}
+
 function renderTasksTab(el) {
   const { settings, dataset } = appState;
-  const allTasks = dataset.tasks || [];
-  const courseById = new Map((dataset.courses || []).map((c) => [c.id, c]));
+  const courseById = new Map((dataset.courses || []).map(c => [c.id, c]));
   const now = new Date();
-  const todayKey = getTodayDayKey();
+  const todayKey = toLocalDayKey(now);
   const todayStart = parseDayKeyLocal(todayKey);
-
-  // 4 Colorful Mini-Summary Stats
-  const activeAll = allTasks.filter((t) => isTaskActive(t, settings.localDone, now));
-  const archiveAll = allTasks.filter((t) => !isTaskActive(t, settings.localDone, now));
-  const urgentCount = activeAll.filter((t) => ['overdue', 'soon48'].includes(getTimelineBucket(t, settings.localDone, now))).length;
-  const weekSumCount = activeAll.filter((t) => isSummativeTask(t) && ['overdue', 'soon48', 'week'].includes(getTimelineBucket(t, settings.localDone, now))).length;
-  const weekFormCount = activeAll.filter((t) => isFormativeTask(t) && ['overdue', 'soon48', 'week'].includes(getTimelineBucket(t, settings.localDone, now))).length;
-
-  // 14-day pressure strip (local calendar day)
-  const pressureDays = Array.from({ length: 14 }, (_, i) => {
+  const query = ui.taskQuery.trim().toLowerCase();
+  const filtered = (dataset.tasks || []).filter(t => {
+    if (ui.taskCourse !== 'all' && t.courseId !== ui.taskCourse) return false;
+    return !query || [t.title, t.courseName, courseById.get(t.courseId)?.name, t.categoryName, t.typeTag,
+      taskKind(t), TASK_TYPES[taskKind(t)], t.statusText, t.description, t.teacherComment].join(' ').toLowerCase().includes(query);
+  });
+  const { lists, buckets } = taskCollections(filtered, { localDone: settings.localDone, now, weekOnly: ui.taskWeekOnly });
+  const onDay = t => !ui.taskDayFilter || (t.dueDate && toLocalDayKey(t.dueDate) === ui.taskDayFilter);
+  const selected = ui.taskQuickFilter;
+  const archive = selected === 'done';
+  const selectedCard = TASK_CARDS.find(c => c.key === selected);
+  const visible = lists[selected].filter(onDay);
+  const calTasks = selected === 'all' && !ui.taskWeekOnly ? [...lists.all, ...lists.done] : lists[selected];
+  const hasFilters = query || ui.taskCourse !== 'all' || ui.taskDayFilter || ui.taskWeekOnly;
+  const pressureDays = Array.from({ length: ui.taskWeekOnly ? 8 : 14 }, (_, i) => {
     const d = new Date(todayStart.getFullYear(), todayStart.getMonth(), todayStart.getDate() + i);
     const key = toLocalDayKey(d);
-    const count = activeAll.filter((t) => t.dueDate && toLocalDayKey(t.dueDate) === key).length;
+    const count = lists[selected].filter(t => t.dueDate && toLocalDayKey(t.dueDate) === key).length;
     return { d, key, count, isToday: key === todayKey };
   });
-  const maxDayCount = Math.max(1, ...pressureDays.map((x) => x.count));
+  const maxDayCount = Math.max(1, ...pressureDays.map(x => x.count));
   const total14DayCount = pressureDays.reduce((sum, x) => sum + x.count, 0);
 
-  const qLower = ui.taskQuery.trim().toLowerCase();
-  const matchesBase = (t, { ignoreDay = false } = {}) => {
-    if (ui.taskCourse !== 'all' && t.courseId !== ui.taskCourse) return false;
-    if (ui.taskQuickFilter === 'summative' && !isSummativeTask(t)) return false;
-    if (ui.taskQuickFilter === 'formative' && !isFormativeTask(t)) return false;
-    if (ui.taskQuickFilter === 'soon48') {
-      const b = getTimelineBucket(t, settings.localDone, now);
-      if (b !== 'overdue' && b !== 'soon48') return false;
-    }
-    if (!ignoreDay && ui.taskDayFilter && (!t.dueDate || toLocalDayKey(t.dueDate) !== ui.taskDayFilter)) return false;
-    if (qLower) {
-      const hay = `${t.title || ''} ${t.courseName || ''} ${t.categoryName || ''} ${t.typeTag || ''} ${t.statusText || ''} ${t.description || ''} ${t.sectionHint || ''}`.toLowerCase();
-      if (!hay.includes(qLower)) return false;
-    }
-    return true;
-  };
-
-  const sortActiveRich = (a, b) => {
-    const aSum = isSummativeTask(a) ? 0 : 1;
-    const bSum = isSummativeTask(b) ? 0 : 1;
-    if (aSum !== bSum) return aSum - bSum;
-    const aW = resolveTaskCategoryWeight(a, courseById.get(a.courseId)) ?? -1;
-    const bW = resolveTaskCategoryWeight(b, courseById.get(b.courseId)) ?? -1;
-    if (aW !== bW) return bW - aW;
-    return new Date(a.dueDate || 9e15) - new Date(b.dueDate || 9e15);
-  };
-
-  const activeTasks = activeAll.filter((t) => matchesBase(t)).sort(sortActiveRich);
-  const archiveTasks = archiveAll.filter((t) => matchesBase(t)).sort((a, b) => new Date(b.dueDate || 0) - new Date(a.dueDate || 0));
-  const calTasks = allTasks.filter((t) => matchesBase(t, { ignoreDay: true }));
-
-  const timelineGroups = [
-    { key: 'overdue', title: '🔥 已逾期 / 缺失', pillCls: 'pill-danger' },
-    { key: 'soon48', title: '⚡ 48 小时内截止', pillCls: 'pill-warn' },
-    { key: 'week', title: '📅 本周内', pillCls: 'pill-accent' },
-    { key: 'later', title: '🗓 更远计划', pillCls: '' },
-  ].map((g) => ({
-    ...g,
-    items: activeTasks.filter((t) => getTimelineBucket(t, settings.localDone, now) === g.key).sort(sortActiveRich),
-  })).filter((g) => g.items.length > 0);
-
-  const renderTaskContext = (t) => {
+  const renderTask = t => {
     const course = courseById.get(t.courseId);
-    const pills = [];
-
-    if (isSummativeTask(t)) {
-      pills.push('<span class="context-badge summative">⭐ 计分任务 · 计入总评 (Summative)</span>');
-    } else if (isFormativeTask(t)) {
-      pills.push('<span class="context-badge formative">📝 平时练习 · 通常不计分 (Formative)</span>');
-    } else if (t.typeTag && !isDateLikeLabel(t.typeTag)) {
-      pills.push(`<span class="context-badge">📌 ${esc(t.typeTag)}</span>`);
-    }
-
-    const catName = String(t.categoryName || '').trim();
-    if (catName && !isDateLikeLabel(catName)) {
-      const w = resolveTaskCategoryWeight(t, course);
-      pills.push(`<span class="context-badge">📂 所属板块：${esc(catName)}${w !== null ? `（占总评 ${w}%）` : ''}</span>`);
-    } else {
-      pills.push(`<span class="context-badge">🏷 ${esc(inferTaskKindLabel(t.title))}</span>`);
-    }
-
-    if (t.submissionType === 'dropbox') {
-      pills.push('<span class="context-badge dropbox">📤 需在 MB 上传提交</span>');
-    }
-    if ((t.missing || t.status === 'missing') && classifyTaskBucket(t, settings.localDone, now) === 'overdue') {
-      pills.push('<span class="context-badge missing">⚠️ 缺交 / 待补交</span>');
-    } else if (t.status === 'missing' && !settings.localDone?.[t.id]) {
-      pills.push('<span class="context-badge">待提交</span>');
-    } else if (isNotAssessed(t) || /not assessed/i.test(String(t.statusText || ''))) {
-      pills.push('<span class="context-badge">⏳ 待截止 · 尚未评分</span>');
-    }
-    if (t.sectionHint) {
-      pills.push(`<span class="context-badge">📌 ${esc(t.sectionHint)}</span>`);
-    }
-    return pills.join('');
+    const name = course?.name || t.courseName || '未标课程';
+    const theme = getSubjectTheme(name, course?.track);
+    const kind = taskKind(t);
+    const url = safeUrl(t.url);
+    const due = formatDueWithWeekday(t);
+    const countdown = formatRichCountdown(t.dueDate, todayKey, now);
+    const relative = countdown.text.replace(/^🔥 /, '').replace(/ · 周[一二三四五六日]$/, '').replace(/^明天 周. · /, '明天 · ');
+    const local = Boolean(settings.localDone?.[t.id]);
+    const category = !isDateLikeLabel(t.categoryName) ? t.categoryName : '';
+    const weight = resolveTaskCategoryWeight(t, course);
+    const details = [
+      category ? category + (weight !== null ? ` · 占总评 ${weight}%` : '') : inferTaskKindLabel(t.title),
+      kind === 'generic' && t.typeTag && !/^(?:generic|task)$/i.test(t.typeTag) && t.typeTag,
+      t.description,
+      t.teacherComment && '老师评语 · ' + t.teacherComment,
+    ].filter(Boolean);
+    const missing = t.status === 'missing' || t.missing;
+    const score = t.score != null && t.score !== '' ? String(t.score) + (t.maxScore ? '/' + t.maxScore : '') : '';
+    const scorePct = score && t.maxScore > 0 && t.maxScore !== 100 ? roundTo(t.score / t.maxScore * 100, 1) : null;
+    let status = '';
+    if (archive) {
+      if (score) status = scorePct === null ? score : score + ' · ' + scorePct + '%';
+      else if (t.status === 'graded') status = t.gradeLabel || '已出分';
+      else if (local) status = '本地完成';
+      else if (isNotAssessed(t)) status = '待评分';
+      else status = t.status === 'submitted' ? '已提交' : '已归档';
+    } else if (missing && buckets.get(t) === 'overdue') status = '缺交';
+    else if (t.submissionType === 'dropbox') status = '需上传';
+    else if (missing) status = '待提交';
+    const showCountdown = !archive && countdown.level !== 'muted';
+    return `
+      <article class="agenda-row" data-bucket="${buckets.get(t)}" data-task-id="${esc(t.id)}" style="${subjectStyleVars(theme)}">
+        <div class="agenda-top-line">
+          <span class="task-subject" title="${esc(name)}">${esc(name)}</span>
+          <span class="task-kind ${kind}">${TASK_TYPES[kind]}</span>
+        </div>
+        <h3 class="agenda-title">${url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(t.title)}</a>` : esc(t.title)}</h3>
+        <div class="agenda-meta">
+          <span class="agenda-date">${esc(due === '未定' ? '截止时间待定' : due)}</span>
+          ${showCountdown ? `<span class="deadline-${countdown.level}">${esc(relative)}</span>` : ''}
+          ${status ? `<span class="task-status">${esc(status)}</span>` : ''}
+        </div>
+        <div class="agenda-bottom">
+          <details class="task-details">
+            <summary>${t.teacherComment ? '详情与评语' : '任务详情'}</summary>
+            <div class="agenda-note">
+              ${details.map(line => `<div>${esc(line)}</div>`).join('')}
+              ${t.submissionType === 'dropbox' ? '<div>需在 ManageBac 上传提交</div>' : ''}
+              ${!archive && isNotAssessed(t) ? '<div>尚未评分</div>' : ''}
+            </div>
+          </details>
+          <div class="agenda-actions">
+            ${url ? `<a class="task-link" href="${esc(url)}" target="_blank" rel="noreferrer">ManageBac ${EXT_LINK_SVG}</a>` : ''}
+            ${!archive || local ? `<button type="button" class="btn btn-xs task-complete" data-done="${esc(t.id)}">${local ? '撤销完成' : '✓ 完成'}</button>` : ''}
+          </div>
+        </div>
+      </article>`;
   };
 
   let viewHtml = '';
-  if (ui.taskView === 'timeline') {
-    if (timelineGroups.length === 0) {
-      viewHtml = `
-        <div class="empty-state-card">
-          <strong>${ui.taskDayFilter ? `${esc(fmtDayShort(ui.taskDayFilter))} 暂无待办 DDL` : (qLower || ui.taskCourse !== 'all' || ui.taskQuickFilter !== 'all' ? '当前筛选条件下暂无待办' : '当前没有待办或逾期任务')}</strong>
-          <div class="muted">${ui.taskDayFilter ? '可以清除日期筛选查看全部待办，或切换到「全部记录」查看历史作业。' : '已出分、已提交和历史记录已收纳在「全部记录」中。'}</div>
-          ${ui.taskDayFilter ? '<button class="clear-filter-pill" data-clear-day type="button">清除日期筛选</button>' : ''}
-        </div>
-      `;
-    } else {
-      viewHtml = `
-        <div class="timeline-stack">
-          ${timelineGroups.map((g) => `
-            <section class="agenda-group">
-              <div class="agenda-group-head">
-                <span>${esc(g.title)}</span>
-                <span class="pill ${g.pillCls}">${g.items.length} 项</span>
-              </div>
-              <div class="agenda-list">
-                ${g.items.map((t) => {
-                  const course = courseById.get(t.courseId);
-                  const theme = getSubjectTheme(t.courseName || course?.name || '', course?.track || '');
-                  const cd = formatRichCountdown(t.dueDate, todayKey, now);
-                  const cdCls = cd.level === 'danger' ? 'pill-danger' : (cd.level === 'warn' ? 'pill-warn' : (cd.level === 'info' ? 'pill-info' : ''));
-                  const url = safeUrl(t.url);
-                  const note = String(t.description || t.teacherComment || '').trim();
-                  return `
-                    <div class="agenda-row" style="${subjectStyleVars(theme)}">
-                      <div class="agenda-main">
-                        <div class="agenda-top-line">
-                          <span class="subj-pill">${theme.icon} ${esc(shortCourseName(t.courseName || '未标课程', 20))}</span>
-                          ${url
-                            ? `<a class="agenda-title-link" href="${esc(url)}" target="_blank" rel="noreferrer">${esc(t.title)}</a>`
-                            : `<div class="agenda-title">${esc(t.title)}</div>`}
-                          <span class="pill ${cdCls}">${esc(cd.text)}</span>
-                        </div>
-                        <div class="agenda-context">${renderTaskContext(t)}</div>
-                        ${note ? `<div class="agenda-note">${esc(note)}</div>` : ''}
-                      </div>
-                      <div class="agenda-right">
-                        <span class="agenda-date">${esc(formatDueWithWeekday(t))}</span>
-                        <div class="agenda-actions">
-                          ${url ? `<a class="btn btn-xs" href="${esc(url)}" target="_blank" rel="noreferrer">去 MB 查看 ↗</a>` : ''}
-                          <button class="btn btn-xs btn-accent" data-done="${esc(t.id)}" type="button">✓ 完成</button>
-                        </div>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            </section>
-          `).join('')}
-        </div>
-      `;
-    }
-  } else if (ui.taskView === 'calendar') {
+  if (ui.taskView !== 'calendar') {
+    viewHtml = visible.length === 0 ? `
+      <div class="empty-state-card">
+        <strong>暂无符合条件的${archive ? '已完成记录' : '待办任务'}</strong>
+        <button class="btn btn-sm" data-clear-tasks type="button">查看全部待办</button>
+      </div>` : `
+      <div class="agenda-list">${visible.map(renderTask).join('')}</div>`;
+  } else {
     const base = new Date(todayStart.getFullYear(), todayStart.getMonth() + ui.calOffset, 1);
     const y = base.getFullYear();
     const m = base.getMonth();
@@ -2695,7 +2614,7 @@ function renderTasksTab(el) {
         <div class="card-head">
           <div>
             <h2 class="card-title">${y} 年 ${m + 1} 月</h2>
-            <div class="muted">彩色左条对应科目身份 · 点击有任务的日期可跳转筛选当天时间线</div>
+            <div class="muted">点击日期查看当天任务，浅色文字表示已归档</div>
           </div>
           <div class="row">
             <button class="btn btn-xs" id="cal-p" type="button">← 上月</button>
@@ -2714,7 +2633,7 @@ function renderTasksTab(el) {
             const sorted = [...hitActive, ...hitDone];
             const isSelected = ui.taskDayFilter === key;
             return `
-              <div class="cal-cell ${d.getMonth() !== m ? 'muted' : ''} ${key === todayKey ? 'today' : ''} ${isSelected ? 'active-day' : ''} ${hitActive.length > 0 ? 'has-active' : ''}" data-cal-day="${hitActive.length > 0 ? key : ''}">
+              <button type="button" class="cal-cell ${d.getMonth() !== m ? 'muted' : ''} ${key === todayKey ? 'today' : ''} ${isSelected ? 'active-day' : ''} ${hitActive.length > 0 ? 'has-active' : ''}" data-cal-day="${hitAll.length ? key : ''}" data-archived="${hitActive.length === 0}" ${!hitAll.length ? 'disabled' : ''}>
                 <div class="cal-num-row">
                   <span class="cal-num">${d.getDate()}</span>
                   ${hitActive.length > 0 ? `<span class="pill pill-accent" style="padding:0 6px;font-size:10px;">${hitActive.length}</span>` : ''}
@@ -2723,169 +2642,69 @@ function renderTasksTab(el) {
                   const active = isTaskActive(t, settings.localDone, now);
                   const bkt = active ? getTimelineBucket(t, settings.localDone, now) : 'done';
                   const course = courseById.get(t.courseId);
-                  const theme = getSubjectTheme(t.courseName || course?.name || '', course?.track || '');
+                  const theme = getSubjectTheme(course?.name || t.courseName || '', course?.track || '');
                   const evCls = !active ? 'muted' : (bkt === 'overdue' ? 'danger' : (bkt === 'soon48' ? 'warn' : ''));
                   return `<div class="cal-ev ${evCls}" style="${active && evCls === '' ? subjectStyleVars(theme) : ''}" title="${esc(`${t.courseName || ''} · ${t.title}`)}">${esc(t.title)}</div>`;
                 }).join('')}
                 ${sorted.length > 3 ? `<div class="muted" style="font-size:10px;">+${sorted.length - 3} 项</div>` : ''}
-              </div>
+              </button>
             `;
           }).join('')}
-        </div>
-      </div>
-    `;
-  } else {
-    viewHtml = `
-      <div class="card">
-        <div class="card-head" style="margin-bottom:10px;">
-          <div>
-            <h2 class="card-title">全部历史记录（${archiveTasks.length} 条）</h2>
-            <div class="muted">已出分、已提交、待评分归档与本地完成记录独立收纳在此</div>
-          </div>
-        </div>
-        <div class="table-wrap">
-          <table class="tbl">
-            <thead>
-              <tr>
-                <th style="width:46px;">完成</th>
-                <th>任务</th>
-                <th>课程</th>
-                <th>性质 / 板块</th>
-                <th>截止</th>
-                <th class="num">成绩 / 状态</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${archiveTasks.length === 0
-                ? '<tr><td colspan="6" class="muted">当前筛选条件下暂无历史记录</td></tr>'
-                : archiveTasks.map((t) => {
-                  const done = Boolean(settings.localDone?.[t.id] || t.status === 'submitted' || t.status === 'graded');
-                  const url = safeUrl(t.url);
-                  const na = isNotAssessed(t);
-                  const course = courseById.get(t.courseId);
-                  const theme = getSubjectTheme(t.courseName || course?.name || '', course?.track || '');
-                  const hasScore = t.score !== null && t.score !== undefined;
-                  const pctText = hasScore && toNum(t.maxScore, 0) > 0
-                    ? ` <span class="muted">(${roundTo((Number(t.score) / Number(t.maxScore)) * 100, 1)}%)</span>`
-                    : '';
-                  const catName = String(t.categoryName || '').trim();
-                  const kindLbl = catName && !isDateLikeLabel(catName) ? catName : inferTaskKindLabel(t.title);
-                  return `
-                    <tr>
-                      <td><input type="checkbox" data-chk="${esc(t.id)}" ${done ? 'checked' : ''} aria-label="标记完成" /></td>
-                      <td>${url ? `<a class="agenda-title-link" style="font-size:12.5px;" href="${esc(url)}" target="_blank" rel="noreferrer">${esc(t.title)}</a>` : `<strong>${esc(t.title)}</strong>`}</td>
-                      <td><span class="subj-pill" style="${subjectStyleVars(theme)}">${theme.icon} ${esc(shortCourseName(t.courseName || '—', 18))}</span></td>
-                      <td><div class="row" style="gap:4px;">${isSummativeTask(t) ? '<span class="pill pill-warn">⭐ 计分</span>' : (isFormativeTask(t) ? '<span class="pill pill-info">📝 练习</span>' : '')}<span class="pill">${esc(kindLbl)}</span></div></td>
-                      <td class="tabnum">${t.dueDate ? esc(fmtDayShort(toLocalDayKey(t.dueDate))) : '—'}</td>
-                      <td class="num">
-                        ${hasScore
-                          ? `<strong>${esc(t.score)}/${esc(t.maxScore)}</strong>${pctText}`
-                          : (na
-                            ? '<span class="pill pill-info">尚未评分</span>'
-                            : (t.status === 'submitted'
-                              ? '<span class="pill pill-positive">已提交</span>'
-                              : (settings.localDone?.[t.id] ? '<span class="pill pill-accent">已完成</span>' : `<span class="muted">${esc(t.statusText || '已归档')}</span>`)))}
-                      </td>
-                    </tr>
-                  `;
-                }).join('')}
-            </tbody>
-          </table>
         </div>
       </div>
     `;
   }
 
   el.innerHTML = `
-    <div class="stack">
-      <!-- 4 Colorful Mini-Summary Cards -->
-      <div class="mini-stats-row">
-        <div class="mini-stat-card danger">
-          <div>
-            <div class="mini-stat-l">紧急 / 逾期</div>
-            <div class="mini-stat-v">${urgentCount}</div>
-          </div>
-          <div class="mini-stat-icon" aria-hidden="true">🔥</div>
-        </div>
-        <div class="mini-stat-card indigo">
-          <div>
-            <div class="mini-stat-l">本周计分大项 (Summative)</div>
-            <div class="mini-stat-v">${weekSumCount}</div>
-          </div>
-          <div class="mini-stat-icon" aria-hidden="true">⭐</div>
-        </div>
-        <div class="mini-stat-card sky">
-          <div>
-            <div class="mini-stat-l">本周练习 (Formative)</div>
-            <div class="mini-stat-v">${weekFormCount}</div>
-          </div>
-          <div class="mini-stat-icon" aria-hidden="true">📝</div>
-        </div>
-        <div class="mini-stat-card emerald">
-          <div>
-            <div class="mini-stat-l">已完成 / 已出分</div>
-            <div class="mini-stat-v">${archiveAll.length}</div>
-          </div>
-          <div class="mini-stat-icon" aria-hidden="true">✅</div>
-        </div>
+    <div class="stack tasks-page">
+      <div class="mini-stats-row" role="group" aria-label="按任务统计筛选">
+        ${TASK_CARDS.map(card => `
+          <button class="mini-stat-card" data-qf="${card.key}" type="button" aria-controls="task-results"
+            aria-pressed="${selected === card.key && ui.taskView !== 'calendar'}"
+            ${card.key === 'generic' ? 'title="Generic 和未标明计分或练习的任务"' : ''}>
+            <span class="mini-stat-l">${card.label}</span>
+            <span class="mini-stat-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${card.icon}"/></svg></span>
+            <strong class="mini-stat-v">${lists[card.key].filter(onDay).length}</strong>
+            <span class="mini-stat-hint">${card.key === 'soon48' && ui.taskWeekOnly ? '48 小时内' : card.hint}</span>
+          </button>
+        `).join('')}
       </div>
-
-      <!-- 14-Day DDL Pressure Strip -->
-      <div class="card">
-        <div class="card-head" style="margin-bottom:10px;">
-          <div>
-            <h2 class="card-title">未来 14 天 DDL 压力条</h2>
-            <div class="muted">按本地日历统计待办（未来 14 天共 ${total14DayCount} 项）· 点击任意日期筛选当天任务</div>
-          </div>
-          <div class="row">
-            ${ui.taskDayFilter ? `<button class="clear-filter-pill" data-clear-day type="button">清除日期筛选 (${esc(fmtDayShort(ui.taskDayFilter))}) ×</button>` : ''}
-          </div>
-        </div>
-        <div class="ddl-strip">
-          ${pressureDays.map((x) => {
-            const h = x.count > 0 ? Math.max(22, Math.round((x.count / maxDayCount) * 100)) : 8;
-            const barCls = x.count === 0 ? '' : (x.count >= 3 ? 'danger' : (x.count === 2 ? 'warn' : 'ok'));
-            const boxCls = x.count >= 3 ? 'heavy' : (x.count === 2 ? 'busy' : '');
-            const isSel = ui.taskDayFilter === x.key;
-            return `
-              <button class="ddl-day ${x.isToday ? 'today' : ''} ${boxCls} ${isSel ? 'active-day' : ''}" type="button" data-pick-day="${x.key}" aria-pressed="${isSel ? 'true' : 'false'}" title="${x.key}: ${x.count} 项待办（点击筛选）">
-                <div class="ddl-wd">${x.isToday ? '今' : `周${WD_NAMES[x.d.getDay()]}`}</div>
-                <div class="ddl-num">${x.d.getDate()}</div>
-                <div class="ddl-bar-wrap"><div class="ddl-bar ${barCls}" style="height:${h}%;"></div></div>
-                <div class="ddl-cnt">${x.count || '·'}</div>
-              </button>
-            `;
-          }).join('')}
-        </div>
-      </div>
-
-      <!-- Quick Filter Chips + Search + View Controls -->
-      <div class="quick-filter-row">
-        <button class="chip-btn ${ui.taskQuickFilter === 'all' ? 'active' : ''}" data-qf="all" type="button">全部待办</button>
-        <button class="chip-btn ${ui.taskQuickFilter === 'summative' ? 'active' : ''}" data-qf="summative" type="button">⭐ 仅看计分 (Summative)</button>
-        <button class="chip-btn ${ui.taskQuickFilter === 'formative' ? 'active' : ''}" data-qf="formative" type="button">📝 平时练习 (Formative)</button>
-        <button class="chip-btn ${ui.taskQuickFilter === 'soon48' ? 'active' : ''}" data-qf="soon48" type="button">🔥 48小时内</button>
-        ${ui.taskDayFilter ? `<button class="clear-filter-pill" data-clear-day type="button">${esc(fmtDayShort(ui.taskDayFilter))} ×</button>` : ''}
-      </div>
-
       <div class="tasks-toolbar">
         <div class="tasks-filters">
-          <input type="text" id="t-q" placeholder="搜索任务、课程、板块或说明..." value="${esc(ui.taskQuery)}" style="min-width:210px;max-width:290px;" />
+          <input type="search" id="t-q" aria-label="搜索任务" placeholder="搜索任务、课程或评语" value="${esc(ui.taskQuery)}" />
           <select id="t-c" aria-label="按课程筛选">
             <option value="all">全部课程</option>
-            ${(dataset.courses || []).map((c) => `<option value="${esc(c.id)}" ${ui.taskCourse === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+            ${(dataset.courses || []).map(c => `<option value="${esc(c.id)}" ${ui.taskCourse === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
           </select>
+          ${!archive ? `<button class="btn btn-sm week-filter" aria-pressed="${ui.taskWeekOnly}" type="button" id="task-week">未来 7 天</button>` : ''}
         </div>
         <div class="tasks-actions">
-          <div class="seg" role="tablist" aria-label="任务视图">
-            <button data-tv="timeline" class="${ui.taskView === 'timeline' ? 'active' : ''}" type="button">待办时间线</button>
+          <div class="seg" role="group" aria-label="任务视图">
+            <button data-tv="timeline" class="${ui.taskView !== 'calendar' ? 'active' : ''}" type="button">卡片</button>
             <button data-tv="calendar" class="${ui.taskView === 'calendar' ? 'active' : ''}" type="button">月历</button>
-            <button data-tv="archive" class="${ui.taskView === 'archive' ? 'active' : ''}" type="button">全部记录</button>
           </div>
-          <button class="btn btn-sm ${ui.addTaskOpen ? 'btn-accent' : 'btn-primary'}" id="btn-toggle-add-task" type="button">${ui.addTaskOpen ? '收起表单' : '+ 添加 DDL'}</button>
+          <button class="btn btn-sm btn-primary" id="btn-toggle-add-task" type="button">${ui.addTaskOpen ? '收起表单' : '+ 添加 DDL'}</button>
           <a class="btn btn-sm" href="/api/export.ics">导出 .ics</a>
         </div>
       </div>
+      ${!archive && ui.taskView !== 'calendar' ? `
+      <details class="task-pressure" ${ui.pressureOpen ? 'open' : ''}>
+        <summary>${ui.taskWeekOnly ? '未来 7 天' : '未来 14 天'} · ${total14DayCount} 项<span class="muted">按日期筛选</span></summary>
+        <div class="ddl-strip${ui.taskWeekOnly ? ' week' : ''}">
+          ${pressureDays.map(x => {
+            const height = x.count ? Math.max(20, x.count / maxDayCount * 100) : 6;
+            const level = !x.count ? '' : x.count >= 3 ? 'danger' : x.count === 2 ? 'warn' : 'ok';
+            return `
+              <button class="ddl-day ${x.isToday ? 'today' : ''} ${ui.taskDayFilter === x.key ? 'active-day' : ''}" type="button"
+                data-pick-day="${x.key}" aria-pressed="${ui.taskDayFilter === x.key}" aria-label="${x.key} · ${x.count} 项">
+                <span class="ddl-wd">${x.isToday ? '今' : '周' + WD_NAMES[x.d.getDay()]}</span>
+                <span class="ddl-num">${x.d.getDate()}</span>
+                <span class="ddl-bar-wrap"><span class="ddl-bar ${level}" style="height:${height}%"></span></span>
+                <span class="ddl-cnt">${x.count || '·'}</span>
+              </button>`;
+          }).join('')}
+        </div>
+      </details>` : ''}
 
       ${ui.addTaskOpen ? `
         <div class="add-task-drawer">
@@ -2896,11 +2715,12 @@ function renderTasksTab(el) {
           <form id="add-task" class="add-task-form">
             <input type="text" id="nt-title" placeholder="例如 Lab Report Draft" required />
             <select id="nt-course">
-              ${(dataset.courses || []).length === 0 ? '<option value="">自定义课程</option>' : (dataset.courses || []).map((c) => `<option value="${esc(c.id)}" data-name="${esc(c.name)}">${esc(c.name)}</option>`).join('')}
+              ${(dataset.courses || []).length === 0 ? '<option value="">自定义课程</option>' : (dataset.courses || []).map((c) => `<option value="${esc(c.id)}" data-name="${esc(c.name)}" ${ui.taskCourse === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
             </select>
             <select id="nt-type">
-              <option value="Summative">Summative</option>
-              <option value="Formative">Formative</option>
+              <option value="Summative">Summative · 计分任务</option>
+              <option value="Formative" ${selected === 'formative' ? 'selected' : ''}>Formative · 平时练习</option>
+              <option value="Generic" ${selected === 'generic' ? 'selected' : ''}>Generic · 普通任务</option>
             </select>
             <input type="datetime-local" id="nt-due" required />
             <button type="submit" class="btn btn-primary btn-sm">保存 DDL</button>
@@ -2908,7 +2728,12 @@ function renderTasksTab(el) {
         </div>
       ` : ''}
 
-      ${viewHtml}
+      <div class="task-summary" role="status">
+        <strong>${selectedCard.label} · ${visible.length} 项</strong>
+        ${ui.taskDayFilter ? `<button class="clear-filter-pill" data-clear-day type="button">${esc(fmtDayShort(ui.taskDayFilter))} ×</button>` : ''}
+        ${hasFilters ? '<button class="task-link" data-clear-tasks type="button">清空筛选</button>' : ''}
+      </div>
+      <div id="task-results">${viewHtml}</div>
     </div>
   `;
 
@@ -2925,29 +2750,45 @@ function renderTasksTab(el) {
     }
   });
   el.querySelector('#t-c')?.addEventListener('change', (e) => { ui.taskCourse = e.target.value; renderTasksTab(el); });
-  el.querySelectorAll('[data-qf]').forEach((btn) => {
-    btn.addEventListener('click', () => { ui.taskQuickFilter = btn.dataset.qf; renderTasksTab(el); });
+  const showList = key => {
+    ui.taskQuickFilter = key;
+    ui.taskView = 'timeline';
+    if (key === 'done') ui.taskWeekOnly = false;
+    renderTasksTab(el);
+  };
+  el.querySelector('.task-pressure')?.addEventListener('toggle', e => {
+    if (e.target.isConnected) ui.pressureOpen = e.target.open;
   });
-  el.querySelectorAll('[data-pick-day]').forEach((btn) => {
+  el.querySelector('#task-week')?.addEventListener('click', () => {
+    ui.taskWeekOnly = !ui.taskWeekOnly;
+    ui.taskDayFilter = null;
+    showList(selected);
+  });
+  el.querySelectorAll('[data-clear-tasks]').forEach(btn => btn.addEventListener('click', () => {
+    Object.assign(ui, { taskQuery: '', taskCourse: 'all', taskDayFilter: null, taskWeekOnly: false });
+    showList('all');
+  }));
+  el.querySelectorAll('[data-qf]').forEach(btn => {
     btn.addEventListener('click', () => {
-      const k = btn.dataset.pickDay;
-      ui.taskDayFilter = ui.taskDayFilter === k ? null : k;
-      renderTasksTab(el);
+      const key = btn.dataset.qf;
+      showList(key === selected && ui.taskView !== 'calendar' ? 'all' : key);
+      el.querySelector(`[data-qf="${key}"]`)?.focus({ preventScroll: true });
     });
   });
-  el.querySelectorAll('[data-clear-day]').forEach((btn) => {
-    btn.addEventListener('click', () => { ui.taskDayFilter = null; renderTasksTab(el); });
-  });
-  el.querySelectorAll('[data-cal-day]').forEach((cell) => {
-    const k = cell.dataset.calDay;
-    if (!k) return;
-    cell.addEventListener('click', () => {
-      ui.taskDayFilter = k;
-      ui.taskView = 'timeline';
-      renderTasksTab(el);
+  el.querySelectorAll('[data-pick-day], [data-cal-day]').forEach(btn => {
+    const key = btn.dataset.pickDay || btn.dataset.calDay;
+    if (!key) return;
+    btn.addEventListener('click', () => {
+      ui.taskDayFilter = btn.dataset.pickDay && ui.taskDayFilter === key ? null : key;
+      showList(btn.dataset.archived === 'true' ? 'done' : selected);
     });
   });
-  el.querySelectorAll('[data-tv]').forEach((b) => b.addEventListener('click', () => { ui.taskView = b.dataset.tv; renderTasksTab(el); }));
+  el.querySelector('[data-clear-day]')?.addEventListener('click', () => { ui.taskDayFilter = null; renderTasksTab(el); });
+  el.querySelectorAll('[data-tv]').forEach(b => b.addEventListener('click', () => {
+    ui.taskView = b.dataset.tv;
+    if (ui.taskView === 'calendar') ui.taskDayFilter = null;
+    renderTasksTab(el);
+  }));
   el.querySelector('#btn-toggle-add-task')?.addEventListener('click', () => {
     ui.addTaskOpen = !ui.addTaskOpen;
     renderTasksTab(el);
@@ -2958,12 +2799,10 @@ function renderTasksTab(el) {
     renderTasksTab(el);
   });
   el.querySelectorAll('[data-done]').forEach((b) => b.addEventListener('click', async () => {
-    await api(`/api/tasks/${encodeURIComponent(b.dataset.done)}/done`, { method: 'POST', body: { done: true } });
-    toast('已标记完成');
-    loadState();
-  }));
-  el.querySelectorAll('[data-chk]').forEach((c) => c.addEventListener('change', async () => {
-    await api(`/api/tasks/${encodeURIComponent(c.dataset.chk)}/done`, { method: 'POST', body: { done: c.checked } });
+    const done = !settings.localDone?.[b.dataset.done];
+    const res = await api(`/api/tasks/${encodeURIComponent(b.dataset.done)}/done`, { method: 'POST', body: { done } });
+    if (!res.ok) return toast('更新失败，请检查本地服务');
+    toast(done ? '已在本机标记完成' : '已撤销完成');
     loadState();
   }));
   el.querySelector('#cal-p')?.addEventListener('click', () => { ui.calOffset -= 1; renderTasksTab(el); });
@@ -2985,6 +2824,7 @@ function renderTasksTab(el) {
     });
     if (res && res.ok !== false) {
       ui.addTaskOpen = false;
+      Object.assign(ui, { taskView: 'timeline', taskQuickFilter: 'all', taskDayFilter: null, taskWeekOnly: false, taskQuery: '', taskCourse: 'all' });
       toast('已添加自定义 DDL');
       loadState();
     } else {
@@ -3461,7 +3301,7 @@ function renderScheduleTab(el) {
                         : reportCourses.map((c) => `
                           <tr>
                             <td><strong>${esc(c.name || c.id || '—')}</strong></td>
-                            <td class="num">${c.overallPercent !== null && c.overallPercent !== undefined ? `${Number(c.overallPercent).toFixed(2)}%` : '—'}</td>
+                            <td class="num">${c.overallPercent != null ? `${Number(c.overallPercent).toFixed(2)}%` : esc(c.overallLetter || '—')}</td>
                             <td class="num">${c.categoryCount ?? '—'}</td>
                             <td class="num">${c.taskCount ?? '—'}</td>
                             <td><span class="pill">${esc(syncModeLabel[c.method] || c.method || '—')}</span></td>
@@ -3484,8 +3324,8 @@ function renderScheduleTab(el) {
           <div class="card" style="box-shadow:none;">
             <div class="card-head">
               <div>
-                <h3 class="card-title">Profiles 蓝图</h3>
-                <div class="muted">按 ManageBac 课程体系扩展的采集器与配置包</div>
+                <h3 class="card-title">课程体系</h3>
+                <div class="muted">在「课程体系与规则」中选择课程体系</div>
               </div>
             </div>
             <div class="profile-grid">
@@ -3495,7 +3335,7 @@ function renderScheduleTab(el) {
                   <div class="profile-card ${isCur ? 'active' : ''}">
                     <div class="row-between">
                       <strong>${esc(p.name)}</strong>
-                      <span class="pill ${p.status === 'active' ? 'pill-positive' : ''}">${p.status === 'active' ? '已启用' : '规划中'}</span>
+                      <span class="pill ${p.status === 'active' ? 'pill-positive' : ''}">${isCur ? '当前使用' : p.status === 'active' ? '可选' : '规划中'}</span>
                     </div>
                     <div class="muted">${esc(p.region || '')} · ${esc(p.uiGeneration || '')}</div>
                     <div style="font-size:12.5px;color:var(--ink-2);">${esc(p.description || '')}</div>
@@ -3623,7 +3463,7 @@ function renderHistoryTab(el) {
 
   const dailyMap = new Map();
   for (const s of snapshots) {
-    if (!s) continue;
+    if (!s || (s.profileId || 'bnds-ap-newui') !== settings.profileId) continue;
     const dk = (typeof s.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.dayKey))
       ? s.dayKey
       : toLocalDayKey(s.at);
@@ -3771,7 +3611,7 @@ function renderHistoryTab(el) {
       .filter((p) => p.v !== null);
     if (pts.length <= 1) {
       const curPct = pts[0]?.v ?? toNum(courseRes?.course.overallPercent, courseRes?.currentPercent);
-      const curBand = scoreToBand(curPct, rules);
+      const curBand = courseRes?.currentBand || scoreToBand(curPct, rules);
       trendHtml = `
         <div class="benchmark-card" style="${subjectStyleVars(cTheme)}">
           <div class="benchmark-copy">
@@ -3942,7 +3782,7 @@ function renderHistoryTab(el) {
   const hasUnreadGrade = gradeEvents.some((e) => !e.read);
 
   el.innerHTML = `
-    <div class="stack">
+    <div class="stack rules-page">
       <div class="card">
         <div class="card-head">
           <div>
@@ -4033,27 +3873,48 @@ function renderHistoryTab(el) {
 }
 
 /* ==================== TAB 5: GPA 规则配置 (#gpa-rules) ==================== */
+function gradeOptions(bands, selected) {
+  return '<option value="">自动识别</option>' + bands.filter(b => b.label).map(b =>
+    `<option value="${esc(b.label)}" ${selected === b.label ? 'selected' : ''}>${esc(b.label)}</option>`
+  ).join('');
+}
+
+function draftRuleSettings() {
+  const settings = appState.settings;
+  const courseOverrides = { ...settings.courseOverrides };
+  for (const [id, patch] of Object.entries(ui.ruleOverrides)) {
+    courseOverrides[id] = { ...courseOverrides[id], ...patch };
+  }
+  return {
+    ...settings, courseOverrides, profileId: ui.rulesDraft.profileId || settings.profileId,
+    gpaRules: ui.rulesDraft, targetGpa: ui.rulesTargetGpa, useWeightedGpa: ui.rulesUseWeighted,
+  };
+}
+
 function updateRulesSandboxDom() {
   const bar = document.getElementById('rules-sandbox-bar');
   if (!bar || !appState || !ui.rulesDraft) return;
-  const { settings, dataset, simulations } = appState;
+  const { settings, dataset } = appState;
   const courses = dataset.courses || [];
 
-  const savedPort = evaluatePortfolio(courses, settings, simulations);
-  const draftSettings = {
-    ...settings,
-    gpaRules: ui.rulesDraft,
-    targetGpa: ui.rulesTargetGpa,
-    useWeightedGpa: ui.rulesUseWeighted,
-  };
-  const draftPort = evaluatePortfolio(courses, draftSettings, simulations);
+  const savedPort = evaluatePortfolio(courses, settings);
+  const draftSettings = draftRuleSettings();
+  const draftPort = evaluatePortfolio(courses, draftSettings);
   const draftStatus = draftPort.rulesStatus;
+  const sameScale = draftSettings.profileId === settings.profileId && settings.gpaRules.maxGpa === ui.rulesDraft.maxGpa;
+  for (const r of draftPort.results) {
+    const row = document.getElementById('rule-course-' + r.course.id);
+    if (!row) continue;
+    row.querySelector('[data-cov-f="includeInGpa"]').checked = r.includeInGpa;
+    row.querySelector('[data-cov-f="credits"]').value = r.credits;
+    row.querySelector('[data-preview-grade]').textContent = r.currentBand.label;
+  }
 
-  const uwDelta = draftStatus.configured && savedPort.rulesStatus.configured
+  const uwDelta = sameScale && draftStatus.configured && savedPort.rulesStatus.configured
     && draftPort.unweightedGpa !== null && savedPort.unweightedGpa !== null
     ? draftPort.unweightedGpa - savedPort.unweightedGpa
     : null;
-  const wDelta = draftStatus.configured && savedPort.rulesStatus.configured
+  const wDelta = sameScale && draftStatus.configured && savedPort.rulesStatus.configured
     && draftPort.weightedGpa !== null && savedPort.weightedGpa !== null
     ? draftPort.weightedGpa - savedPort.weightedGpa
     : null;
@@ -4092,20 +3953,26 @@ function renderGpaRulesTab(el) {
   const draft = ui.rulesDraft;
   const templates = appState.gpaRuleTemplates || {};
   const courses = appState.dataset.courses || [];
-  const settings = appState.settings;
+  const settings = draftRuleSettings();
   const isNone = draft.weightingMode === 'none';
   const isTable = draft.weightingMode === 'table';
 
   const bandRows = Array.isArray(draft.bands) ? draft.bands : [];
   const trackMap = draft.tracks || {};
+  const trackKeys = [...new Set([...Object.keys(trackMap),
+    ...courses.map(c => courseTrack(c, settings.profileId)),
+    ...courses.map(c => settings.courseOverrides[c.id]?.track).filter(Boolean)])]
+    .filter(k => /^[a-zA-Z0-9_-]+$/.test(k));
+  const trackLabel = key => trackMap[key]?.label || TRACK_LABELS[key] || key;
+  const profile = appState.profiles.find(p => p.id === settings.profileId);
 
   el.innerHTML = `
     <div class="stack">
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">快速起步模板 & 分享</h2>
-            <div class="muted">先选一套模板微调，或点击「空白填空模板」按学校官方手册逐项录入；可导出 JSON 发给同学一键导入。</div>
+            <h2 class="card-title">课程体系与换算模板 <span class="pill pill-accent">${esc(profile?.shortName || "")}</span></h2>
+            <div class="muted">选择模板后可预览已同步课程的绩点，保存后生效。AL 和 IB 的分界线为参考值，请按校规调整。</div>
           </div>
           <div class="row">
             <label class="btn btn-xs" for="rules-import-file" style="cursor:pointer;">导入规则 JSON</label>
@@ -4115,12 +3982,13 @@ function renderGpaRulesTab(el) {
         </div>
         <div class="tpl-bar">
           ${TPL_META.map((tpl) => `
-            <button class="tpl-card ${ui.activeTplKey === tpl.key ? 'active' : ''}" data-apply-tpl="${tpl.key}" type="button" ${templates[tpl.key] ? '' : 'disabled'}>
+            <button class="tpl-card ${ui.activeTplKey === tpl.key ? 'active' : ''}" data-apply-tpl="${tpl.key}" aria-pressed="${ui.activeTplKey === tpl.key}" type="button" ${templates[tpl.key] ? '' : 'disabled'}>
               <span class="tpl-name">${esc(tpl.title)}</span>
               <span class="tpl-desc">${esc(tpl.desc)}</span>
             </button>
           `).join('')}
         </div>
+        ${settings.profileId !== 'bnds-ap-newui' ? `<p class="rule-hint">${esc(profile?.description)} 优先使用 MB 总评等级，缺少等级时按下方百分比换算。可在第 4 项逐科修正。</p>` : ''}
       </div>
 
       <div class="card">
@@ -4165,7 +4033,7 @@ function renderGpaRulesTab(el) {
           </div>
         </div>
         <div class="row" style="margin-top:14px;gap:18px;flex-wrap:wrap;">
-          <label class="inline-field"><input type="checkbox" id="gr-round-half" ${draft.roundToIntegerAtHalf ? 'checked' : ''} /> 小数点后一位 .5 四舍五入定级（如 94.5% → 95% 记为 A+）</label>
+          <label class="inline-field"><input type="checkbox" id="gr-round-half" ${draft.roundToIntegerAtHalf ? 'checked' : ''} /> 定级前四舍五入到整数（94.5% → 95%）</label>
           ${!isNone ? `<label class="inline-field"><input type="checkbox" id="gr-use-weighted" ${ui.rulesUseWeighted ? 'checked' : ''} /> 首页默认主显加权 GPA</label>` : ''}
           ${!isNone ? `<label class="inline-field"><input type="checkbox" id="gr-no-bonus-fail" ${draft.noBonusOnFail !== false ? 'checked' : ''} /> 不及格 (0.0) 不加权</label>` : ''}
           ${!isNone ? `<label class="inline-field"><input type="checkbox" id="gr-cap-weighted" ${draft.capWeightedGpa ? 'checked' : ''} /> 加权绩点封顶（不超过 maxGpa）</label>` : ''}
@@ -4176,7 +4044,7 @@ function renderGpaRulesTab(el) {
         <div class="card-head">
           <div>
             <h2 class="card-title">2. 加权模式</h2>
-            <div class="muted">${isNone ? '当前为无加权模式，所有课程统一按等级表换算 GPA。' : (isTable ? '当前为「独立加权表制」：下方等级边界表将展开 AP / PreAP / DD / CNCC 四列独立绩点。' : '当前为「累加加分制」：课程加权绩点 = 未加权绩点 + 轨道加分。')}</div>
+            <div class="muted">${isNone ? '当前为无加权模式，所有课程统一按等级表换算 GPA。' : (isTable ? '在下方等级边界表中，分别填写各类课程的加权绩点。' : '当前为「累加加分制」：课程加权绩点 = 未加权绩点 + 轨道加分。')}</div>
           </div>
           <div class="seg" role="tablist">
             <button data-wm="none" class="${isNone ? 'active' : ''}" type="button">无加权</button>
@@ -4184,12 +4052,9 @@ function renderGpaRulesTab(el) {
             <button data-wm="table" class="${isTable ? 'active' : ''}" type="button">独立加权表制</button>
           </div>
         </div>
-        ${isNone
-          ? '<div class="muted">所有 AP / PreAP / DD / CNCC 课程均不额外加分，统一按下方等级绩点表计算。</div>'
-          : (isTable
-            ? '<div class="muted">提示：独立加权表制下，若某轨道在某档位留空，引擎会回退使用该行的未加权绩点。请在下方表格逐行填写各轨道绩点。</div>'
-            : `<div class="track-rule-grid">
-              ${TRACK_KEYS.map((tk) => {
+        ${isTable ? '<p class="muted">未填写加权绩点的等级，按未加权绩点计算。</p>' : ''}
+        <div class="track-rule-grid">
+              ${trackKeys.map((tk) => {
                 const tr = trackMap[tk] || { label: TRACK_LABELS[tk], bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#64748b' };
                 return `
                   <div class="track-rule-card">
@@ -4197,7 +4062,7 @@ function renderGpaRulesTab(el) {
                       <span class="pill track-${tk}">${esc(tr.label || TRACK_LABELS[tk])}</span>
                       <label class="inline-field" style="font-size:11.5px;"><input type="checkbox" data-tk="${tk}" data-tf="includeInGpa" ${tr.includeInGpa !== false ? 'checked' : ''} /> 默认计入</label>
                     </div>
-                    <div class="field">
+                    <div class="field ${isNone || isTable ? 'hidden' : ''}">
                       <label>轨道加分</label>
                       <input type="number" step="0.05" data-tk="${tk}" data-tf="bonus" value="${fmtInputVal(tr.bonus)}" placeholder="留空未填" />
                     </div>
@@ -4208,7 +4073,7 @@ function renderGpaRulesTab(el) {
                   </div>
                 `;
               }).join('')}
-            </div>`)}
+        </div>
       </div>
 
       <div class="card">
@@ -4227,20 +4092,20 @@ function renderGpaRulesTab(el) {
                 <th style="width:86px;">等级</th>
                 <th class="num" style="width:105px;">最低 %</th>
                 <th class="num" style="width:110px;">未加权绩点</th>
-                ${isTable ? TRACK_KEYS.map((tk) => `<th class="num" style="width:94px;">${esc(TRACK_LABELS[tk])} 绩点</th>`).join('') : ''}
+                ${isTable ? trackKeys.map((tk) => `<th class="num" style="width:94px;">${esc(trackLabel(tk))} 绩点</th>`).join('') : ''}
                 <th style="width:64px;text-align:right;">操作</th>
               </tr>
             </thead>
             <tbody>
               ${bandRows.length === 0
-                ? `<tr><td colspan="${isTable ? 9 : 5}" class="muted">暂无等级行，请点击右上角「+ 新增等级行」或应用上方模板。</td></tr>`
+                ? `<tr><td colspan="${isTable ? 5 + trackKeys.length : 5}" class="muted">暂无等级行，请点击右上角「+ 新增等级行」或应用上方模板。</td></tr>`
                 : bandRows.map((b, i) => `
                   <tr>
                     <td><input type="color" data-bi="${i}" data-bf="color" value="${esc(/^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#4f46e5')}" aria-label="等级颜色" /></td>
                     <td><input type="text" data-bi="${i}" data-bf="label" value="${esc(b.label || '')}" placeholder="如 A+" style="width:74px;" /></td>
                     <td class="num"><input type="number" step="0.1" data-bi="${i}" data-bf="minPercent" value="${fmtInputVal(b.minPercent)}" placeholder="留空" style="width:84px;text-align:right;" /></td>
                     <td class="num"><input type="number" step="0.05" data-bi="${i}" data-bf="unweightedGpa" value="${fmtInputVal(b.unweightedGpa)}" placeholder="留空" style="width:86px;text-align:right;" /></td>
-                    ${isTable ? TRACK_KEYS.map((tk) => `
+                    ${isTable ? trackKeys.map((tk) => `
                       <td class="num"><input type="number" step="0.05" data-bi="${i}" data-bw="${tk}" value="${fmtInputVal(b.weightedByTrack?.[tk])}" placeholder="留空" style="width:76px;text-align:right;" /></td>
                     `).join('') : ''}
                     <td style="text-align:right;"><button class="btn btn-xs btn-danger" data-del-band="${i}" type="button">删除</button></td>
@@ -4252,43 +4117,48 @@ function renderGpaRulesTab(el) {
       </div>
 
       <div class="card">
-        <div class="card-head"><h2 class="card-title">4. 排除关键词 & 单科精细覆盖表</h2></div>
+        <div class="card-head"><h2 class="card-title">4. 逐科设置与排除规则</h2></div>
         <div class="field" style="margin-bottom:16px;">
           <label for="gr-exclude">自动排除课程关键词 / 正则（英文逗号分隔，匹配课程名或原始名）</label>
           <input type="text" id="gr-exclude" value="${esc((draft.excludePatterns || []).join(', '))}" placeholder="例如：\\bPE\\b, 体育, Advisory, Homeroom" />
         </div>
         ${courses.length === 0
-          ? '<div class="muted">同步课程后，可在此集中调整每门课的轨道、学分、计入 GPA 与目标等级。</div>'
+          ? '<div class="muted">同步后可逐科修改课程类型、学分、成绩和是否计入 GPA。</div>'
           : `<div class="table-wrap">
-              <table class="tbl">
+              <table class="tbl course-rules">
                 <thead>
                   <tr>
                     <th>课程</th>
-                    <th>轨道</th>
+                    <th>课程类型</th>
                     <th class="num">学分</th>
                     <th>计入 GPA</th>
+                    <th>总评等级</th>
                     <th>目标等级</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${courses.map((c) => {
                     const ov = settings.courseOverrides?.[c.id] || {};
-                    const track = ov.track || c.track || 'cncc';
-                    const credits = toNum(ov.credits, toNum(c.credits, trackMap[track]?.defaultCredits ?? 1)) || 1;
-                    const include = ov.includeInGpa !== undefined ? Boolean(ov.includeInGpa) : (c.includeInGpa !== false);
+                    const autoTrack = courseTrack(c, settings.profileId);
                     const tgt = ov.targetLabel || draft.defaultTargetLabel || '';
                     return `
-                      <tr>
+                      <tr id="rule-course-${esc(c.id)}">
                         <td><strong>${esc(c.name)}</strong> ${c.code ? `<span class="muted mono">${esc(c.code)}</span>` : ''}</td>
-                        <td>
-                          <select data-cov-id="${esc(c.id)}" data-cov-f="track">
-                            ${TRACK_KEYS.map((tk) => `<option value="${tk}" ${track === tk ? 'selected' : ''}>${TRACK_LABELS[tk]}</option>`).join('')}
+                        <td data-label="课程类型">
+                          <select aria-label="课程类型" data-cov-id="${esc(c.id)}" data-cov-f="track">
+                            <option value="">自动 · ${esc(trackLabel(autoTrack))}</option>
+                            ${[...new Set([...trackKeys, ...Object.keys(TRACK_LABELS)])].map((tk) =>
+                              `<option value="${tk}" ${ov.track === tk ? 'selected' : ''}>${esc(trackLabel(tk))}</option>`).join('')}
                           </select>
                         </td>
-                        <td class="num"><input type="number" step="0.5" min="0.25" max="10" data-cov-id="${esc(c.id)}" data-cov-f="credits" value="${credits}" style="width:66px;text-align:right;" /></td>
-                        <td><input type="checkbox" data-cov-id="${esc(c.id)}" data-cov-f="includeInGpa" ${include ? 'checked' : ''} /></td>
-                        <td>
-                          <select data-cov-id="${esc(c.id)}" data-cov-f="targetLabel">
+                        <td data-label="学分" class="num"><input aria-label="学分" type="number" step="0.5" min="0.25" max="10" data-cov-id="${esc(c.id)}" data-cov-f="credits" style="width:66px;text-align:right;" /></td>
+                        <td data-label="计入 GPA"><input aria-label="计入 GPA" type="checkbox" data-cov-id="${esc(c.id)}" data-cov-f="includeInGpa" /></td>
+                        <td data-label="总评等级">
+                          <select aria-label="总评等级" data-cov-id="${esc(c.id)}" data-cov-f="gradeLabel">${gradeOptions(bandRows, ov.gradeLabel)}</select>
+                          <strong data-preview-grade></strong>
+                        </td>
+                        <td data-label="目标等级">
+                          <select aria-label="目标等级" data-cov-id="${esc(c.id)}" data-cov-f="targetLabel">
                             ${bandRows.filter((b) => b.label).map((b) => `<option value="${esc(b.label)}" ${tgt === b.label ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
                           </select>
                         </td>
@@ -4314,7 +4184,7 @@ function renderGpaRulesTab(el) {
             <span class="sb-l">试算加权 GPA</span>
             <div class="sb-v" id="sb-w">—</div>
           </div>
-          <span class="pill pill-warn hidden" id="sb-dirty">有未保存更改</span>
+          <span class="pill pill-warn hidden" id="sb-dirty">未保存</span>
         </div>
         <div class="row">
           <button class="btn btn-sm" id="btn-discard-rules" type="button">还原未保存更改</button>
@@ -4330,11 +4200,13 @@ function renderGpaRulesTab(el) {
     btn.addEventListener('click', () => {
       const key = btn.dataset.applyTpl;
       if (!templates[key]) return;
-      ui.rulesDraft = deepClone(templates[key]);
+      const template = templates[key];
+      if (template.profileId !== draft.profileId && template.maxGpa != null) ui.rulesTargetGpa = template.maxGpa;
+      ui.rulesDraft = deepClone(template);
       ui.activeTplKey = key;
       ui.rulesDirty = true;
       renderGpaRulesTab(el);
-      toast(`已载入「${ui.rulesDraft.name}」到草稿，点击保存后生效`);
+      el.querySelector('[data-apply-tpl="' + key + '"]')?.focus({ preventScroll: true });
     });
   });
 
@@ -4357,6 +4229,8 @@ function renderGpaRulesTab(el) {
         toast('JSON 格式不正确：缺少 bands 数组');
         return;
       }
+      parsed.profileId ||= appState.settings.profileId;
+      if (parsed.profileId !== draft.profileId && parsed.maxGpa != null) ui.rulesTargetGpa = parsed.maxGpa;
       ui.rulesDraft = parsed;
       ui.activeTplKey = null;
       ui.rulesDirty = true;
@@ -4408,7 +4282,7 @@ function renderGpaRulesTab(el) {
       const i = Number(inp.dataset.bi);
       if (!draft.bands[i]) return;
       if (inp.dataset.bw) {
-        if (!draft.bands[i].weightedByTrack) draft.bands[i].weightedByTrack = { ap: null, preap: null, dd: null, cncc: null };
+        if (!draft.bands[i].weightedByTrack) draft.bands[i].weightedByTrack = {};
         draft.bands[i].weightedByTrack[inp.dataset.bw] = nullableInputNum(inp.value);
       } else {
         const f = inp.dataset.bf;
@@ -4428,7 +4302,7 @@ function renderGpaRulesTab(el) {
       minPercent: null,
       unweightedGpa: null,
       color: '#64748b',
-      weightedByTrack: { ap: null, preap: null, dd: null, cncc: null },
+      weightedByTrack: {},
     });
     ui.rulesDirty = true;
     renderGpaRulesTab(el);
@@ -4452,8 +4326,8 @@ function renderGpaRulesTab(el) {
       const cid = inp.dataset.covId;
       const f = inp.dataset.covF;
       const val = f === 'includeInGpa' ? inp.checked : (f === 'credits' ? (toNum(inp.value, 1) || 1) : inp.value);
-      patchSettings({ courseOverrides: { [cid]: { [f]: val } } });
-      toast('已更新课程覆盖设置');
+      ui.ruleOverrides[cid] = { ...ui.ruleOverrides[cid], [f]: val };
+      markDirty();
     });
   });
 
@@ -4464,26 +4338,19 @@ function renderGpaRulesTab(el) {
   });
 
   el.querySelector('#btn-save-rules')?.addEventListener('click', async () => {
-    const res = await api('/api/gpa-rules', { method: 'PUT', body: { gpaRules: ui.rulesDraft } });
+    const res = await api('/api/settings', { method: 'PATCH', body: {
+      gpaRules: ui.rulesDraft, courseOverrides: ui.ruleOverrides,
+      targetGpa: ui.rulesTargetGpa ?? appState.settings.targetGpa, useWeightedGpa: ui.rulesUseWeighted,
+    } });
     if (!res.ok) {
       toast(`保存失败：${res.error || '规则格式有误'}`);
       return;
     }
-    const settingsPatch = {};
-    if (ui.rulesTargetGpa !== null && ui.rulesTargetGpa !== appState.settings.targetGpa) {
-      settingsPatch.targetGpa = ui.rulesTargetGpa;
-    }
-    if (ui.rulesUseWeighted !== (appState.settings.useWeightedGpa !== false)) {
-      settingsPatch.useWeightedGpa = ui.rulesUseWeighted;
-    }
-    if (Object.keys(settingsPatch).length > 0) {
-      await api('/api/settings', { method: 'PATCH', body: settingsPatch });
-    }
     ui.rulesDirty = false;
-    const savedConfigured = isRulesConfigured(res.gpaRules || ui.rulesDraft).configured;
+    const savedConfigured = res.settings.gpaRulesCompleted;
     await loadState({ forceResetDraft: true, silent: true });
     if (savedConfigured) {
-      toast('GPA 规则已保存并收起（双击左上角 M+ 或按 ⌘⇧G 可随时再次打开）');
+      toast('已保存课程体系与 GPA 规则');
       goTab('gpa');
     } else {
       toast('已保存空白/未完成草稿，请补全边界与绩点后再完成配置');
@@ -4538,13 +4405,13 @@ document.getElementById('btn-theme')?.addEventListener('click', () => {
 });
 document.getElementById('brand-trigger')?.addEventListener('dblclick', () => {
   goTab('gpa-rules');
-  toast('已通过隐藏入口打开 GPA 规则配置');
+  toast('已通过隐藏入口打开课程体系与规则');
 });
 window.addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'g') {
     e.preventDefault();
     goTab('gpa-rules');
-    toast('已通过快捷键打开 GPA 规则配置');
+    toast('已通过快捷键打开课程体系与规则');
   }
 });
 window.addEventListener('hashchange', showRoute);

@@ -29,8 +29,8 @@ export function slotsForWeek(events, reference = new Date()) {
 const TIME_RANGE_RE = /(\d{1,2}):(\d{2})(?:\s*(am|pm))?\s*(?:[-–—~]|\bto\b)\s*(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i;
 const TIME_RANGE_STRIP_RE = /(\d{1,2}:\d{2}(?:\s*(?:am|pm))?\s*(?:[-–—~]|\bto\b)\s*\d{1,2}:\d{2}(?:\s*(?:am|pm))?)(?:\s+\d(?=\s+\S))?/gi;
 // "Grade 10 SS - SS001 Grade 10" 的第一个 Grade 属于课名。
-const GRADE_MARKER_RE = /\(\s*Grade\s*\d+\s*\)|\bGrade\s*\d+\b(?!\s+SS\b)/i;
-const COURSE_CODE_RE = /\s*[-–—]\s*([A-Z]{2,6}\d+[A-Z0-9]*)\b/i;
+const GRADE_MARKER_RE = /\(\s*(?:Grade|Year)\s*\d+\s*\)|\bGrade\s*\d+\b(?!\s+SS\b)/i;
+const COURSE_CODE_RE = /\s*[-–—]\s*((?:[A-Z]{2,8}|A2)\d+[A-Z0-9]*)\b/i;
 const NAMED_ROOM_RE = /\b((?:\d+(?:st|nd|rd|th)\s+Floor\s+)?(?:Reading\s+Room|Library|Gym(?:nasium)?|Lab(?:\s+[A-Za-z0-9-]+)?|Room\s+[A-Za-z0-9-]+|Studio(?:\s+[A-Za-z0-9-]+)?|Auditorium|Hall(?:\s+[A-Za-z0-9-]+)?|Field|Court|Theater|Theatre|Pool|Commons|Lounge|Cafeteria|Track))\s*$/i;
 const NUM_ROOM_RE = /(?:^|\s+|,\s*)([A-Za-z]?\d{2,4}[A-Za-z]?)\s*$/;
 const NON_CLASS_MARKER_RE = /^(?:morning\s+)?(?:assembly|homeroom|advisory|tutor|registration|check[\s-]*in)$/i;

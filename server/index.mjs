@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GPA_RULE_TEMPLATES, PROFILES } from '../profiles/index.js';
 import { exportTasksToIcs } from '../shared/ical.js';
 import { buildInbox } from '../shared/inbox.js';
+import { evaluatePortfolio } from '../shared/grading.js';
 import { LocalStore, toLocalDayKey } from './store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -150,6 +151,7 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
       // === REST API ===
       if (pathname === '/api/health' && req.method === 'GET') {
         const st = store.getState();
+        const portfolio = evaluatePortfolio(st.dataset.courses, st.settings);
         return sendJson(res, 200, {
           ok: true,
           app: 'ManageBac+ Local Server',
@@ -160,6 +162,8 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
           unreadCount: buildInbox(st).filter(item => !item.read).length,
           syncedAt: st.dataset.syncedAt,
           weightingMode: st.settings.gpaRules?.weightingMode || 'none',
+          unweightedGpa: portfolio.unweightedGpa,
+          weightedGpa: portfolio.weightedGpa,
           lastSyncReport: st.lastSyncReport || null,
         });
       }
@@ -307,6 +311,7 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
       sendJson(res, 404, { ok: false, error: 'not_found' });
     } catch (err) {
       const code = err?.message === 'invalid_json'
+        || err?.message === 'invalid_profile'
         || err?.message === 'invalid_gpa_rules'
         || err?.message === 'invalid_gpa_rules_bands'
         ? 400

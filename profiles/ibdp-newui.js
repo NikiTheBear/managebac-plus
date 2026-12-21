@@ -1,21 +1,19 @@
-/**
- * Profile Blueprint: IBDP (ManageBac New UI)
- * 面向全球 IB Diploma Programme 学生（1–7 分制 + CAS / EE / TOK）。
- */
-export const IBDP_NEWUI_PROFILE = {
+import { withProgrammeRules } from './programme.js';
+
+export const IBDP_NEWUI_PROFILE = withProgrammeRules({
   id: 'ibdp-newui',
   name: 'IBDP · 1–7 分制 + CAS/EE/TOK',
   shortName: 'IBDP (New UI)',
-  status: 'planned',
+  status: 'active',
   region: 'managebac.cn / managebac.com',
   uiGeneration: 'New UI (My Workspace)',
   curriculum: 'IB Diploma Programme',
-  description: '规划中：专注 HL/SL 1–7 分预测、IA/EE/TOK 关键里程碑与 CAS 7 大 Learning Outcomes 覆盖矩阵。欢迎通过 PR 补充你学校的脱敏 DOM 样本。',
-  defaultOrigin: 'https://www.managebac.com',
+  description: '区分 HL、SL 与未标级别的 DP 课程，按学分计算 1–7 分均值。CAS、EE、TOK 默认不计入。',
+  defaultOrigin: 'https://bnds.managebac.cn',
   hostPatterns: ['https://*.managebac.cn/*', 'https://*.managebac.com/*'],
   features: {
-    taskCategoryAverages: false,
-    multiCategoryFinalCalc: false,
+    taskCategoryAverages: true,
+    multiCategoryFinalCalc: true,
     ibCore: true,
     mypCriteria: false,
     examsPlanner: true,
@@ -35,4 +33,4 @@ export const IBDP_NEWUI_PROFILE = {
     ],
     trackBonuses: { ib_hl: 0, ib_sl: 0 },
   },
-};
+}, { ib_hl: '#0D9488', ib_sl: '#2563EB', ib_dp: '#7C3AED', ib_core: '#64748B' });

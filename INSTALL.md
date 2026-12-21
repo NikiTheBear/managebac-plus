@@ -2,7 +2,9 @@
 
 > 本说明适用于通过 ZIP 压缩包分发的 **Windows 10/11** 和 **macOS** 用户。  
 > 需要 **Chrome 或 Edge** 浏览器；当前不提供 Safari、Firefox 版本。  
-> 当前版本仅验证 **BNDS 新界面**（`https://bnds.managebac.cn`），其他 ManageBac 学校尚未验证。
+> 支持 **AP / A-Level / IB DP** 课程模板；当前仅完成 **BNDS 新界面** 实测，其他 ManageBac 学校请按学校规则核对。
+
+> Windows 用户请使用 `managebac-plus-0.6.0-windows.zip`；macOS 用户请使用 `managebac-plus-0.6.0-macos.zip`。每个平台包内都附带对应平台的 `INSTALL.md`。
 
 ## 1. 先准备这两样东西
 
@@ -12,12 +14,11 @@
    浏览器用来登录 ManageBac 和加载 ManageBac+ 扩展。
 
 > 仅下载扩展压缩包（`managebac-plus-extension-0.6.0.zip`）不能单独使用。  
-> 扩展只是采集器，还必须运行本地工作台服务。普通用户请直接下载完整包  
-> `managebac-plus-0.6.0.zip`。
+> 扩展只是采集器，还必须运行本地工作台服务。普通用户请直接下载对应平台的完整包。
 
 ## 2. 解压完整包
 
-1. 下载 `managebac-plus-0.6.0.zip`。
+1. 下载对应平台的完整包：`managebac-plus-0.6.0-windows.zip` 或 `managebac-plus-0.6.0-macos.zip`。
 2. 将整个压缩包解压到一个**固定文件夹**，例如：
    - Windows：`D:\ManageBacPlus`
    - macOS：`~/Documents/ManageBacPlus`
@@ -89,13 +90,20 @@ sh start-macos.command
 
 ## 5. 第一次同步
 
-1. 在浏览器中打开 `https://bnds.managebac.cn` 并登录。
+1. 打开你所在学校的 ManageBac 学生工作区并登录（例如 `https://bnds.managebac.cn`；国际版可能使用 `*.managebac.com`）。
 2. 进入学生工作区或任意课程页面，等待页面加载完成。
 3. 点击浏览器右上角的 ManageBac+ 图标。
 4. 点击 **同步全部课程和课表**。
 5. 打开 `http://127.0.0.1:4321` 查看工作台。
 
 如果扩展弹窗显示“网页未启动”，说明本地服务没有运行，请回到第 3 步。
+
+### 选择课程体系（AP / A-Level / IB DP）
+
+1. 打开侧栏 **课程体系与规则**。
+2. 在 **课程体系与换算模板** 中选择 `BNDS AP`、`A-Level` 或 `IB DP`。
+3. 核对分界线和绩点后，点击 **保存并完成配置**（或 **保存并返回**）。
+4. 已有课程会按课程名和编号重新识别；逐科设置会保留。
 
 ## 6. 日常使用
 
@@ -121,6 +129,14 @@ sh start-macos.command
 
 确认本地服务窗口仍在运行，然后访问 `http://127.0.0.1:4321`。  
 如果提示端口 `4321` 被占用，通常是有旧版 ManageBac+ 服务在运行，请先关闭旧服务再启动。
+
+### macOS 上打不开 / 提示 ERR_CONNECTION_REFUSED
+
+1. 确认解压的是完整包，不是仅扩展包。
+2. 确认已安装 Node.js 20+（可在终端执行 `node -v` 检查）。
+3. 在终端进入解压目录执行 `sh start-macos.command`，并保持窗口打开。
+4. 如果 macOS 提示“无法验证开发者”，右键 `start-macos.command` 选择“打开”，或继续使用 `sh` 命令。
+5. 浏览器访问 `http://127.0.0.1:4321/api/health`，能返回 JSON 才说明服务已启动。
 
 ### 扩展显示“网页未启动”
 

@@ -8,6 +8,8 @@
  *   - 假设作业（`hypotheticalTasks`）分类均分融合与多未考分类期末反推
  */
 
+import { courseTrack } from './courses.js';
+
 const DEFAULT_TRACK_META = {
   ap:    { label: 'AP',    defaultCredits: 1.0, includeInGpa: true, color: '#0D9488' },
   preap: { label: 'PreAP', defaultCredits: 1.0, includeInGpa: true, color: '#2563EB' },
@@ -45,7 +47,7 @@ export function isFinalCategory(name = '') {
 function normalizeTrackMap(rawTracks, legacyBonuses) {
   const out = {};
   const keys = new Set([
-    ...Object.keys(DEFAULT_TRACK_META),
+    ...(Object.keys(rawTracks || {}).length ? [] : Object.keys(DEFAULT_TRACK_META)),
     ...Object.keys(rawTracks || {}),
     ...Object.keys(legacyBonuses || {}),
   ]);
@@ -116,6 +118,7 @@ export function adaptLegacyScale(settingsOrRules) {
   const tracks = normalizeTrackMap(raw.tracks, raw.trackBonuses);
 
   return {
+    profileId: raw.profileId || settingsOrRules.profileId || '',
     name: raw.name || '',
     maxGpa: toNum(raw.maxGpa, null),
     rounding: raw.rounding === 'truncate' ? 'truncate' : 'round',
@@ -266,7 +269,8 @@ export function shouldExcludeCourse(course, gpaRules) {
   const rules = adaptLegacyScale(gpaRules);
   if (!course || !rules) return false;
   if (matchesExcludePatterns(course, rules)) return true;
-  if (course.track && rules.tracks?.[course.track]?.includeInGpa === false) return true;
+  const track = courseTrack(course, rules.profileId);
+  if (rules.tracks?.[track]?.includeInGpa === false || (track === 'ib_core' && !rules.tracks?.[track])) return true;
   return false;
 }
 
@@ -320,7 +324,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const cats = normalizeCategories(course.categories, override.categories);
 
   const isUnweightedMode = rules?.weightingMode === 'none';
-  const track = override.track || course.track || 'cncc';
+  const track = override.track || courseTrack(course, rules?.profileId);
   const trackCfg = rules?.tracks?.[track] || {};
   const credits = toNum(override.credits, toNum(course.credits, toNum(trackCfg.defaultCredits, 1))) || 1;
   const defaultBonus = isUnweightedMode ? 0 : toNum(trackCfg.bonus, toNum(course.defaultBonus, 0));
@@ -332,13 +336,11 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const bonus = customBonus !== null ? customBonus : defaultBonus;
 
   const excludedByPattern = matchesExcludePatterns(course, rules);
-  const trackIncludeInGpa = trackCfg.includeInGpa !== false;
+  const trackIncludeInGpa = trackCfg.includeInGpa ?? (track !== 'ib_core');
   const includeInGpa = override.includeInGpa !== undefined
     ? Boolean(override.includeInGpa)
-    : (course.includeInGpa !== undefined
-      ? Boolean(course.includeInGpa) && !excludedByPattern
-      : !excludedByPattern && trackIncludeInGpa);
-  const targetLabel = override.targetLabel || rules?.defaultTargetLabel || 'A+';
+    : (course.includeInGpa !== false || course.track === 'ib_core') && !excludedByPattern && trackIncludeInGpa;
+  const targetLabel = bandByLabel(override.targetLabel, rules)?.label || rules?.defaultTargetLabel || 'A+';
 
   // 处理假设作业（simulation.hypotheticalTasks）
   const hypotheticalTasks = Array.isArray(simulation.hypotheticalTasks)
@@ -416,6 +418,16 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const computedEffective = simEarnedWeight > 0 ? roundWithMode((simEarnedPoints / simEarnedWeight) * 100, precision, rounding) : null;
   const officialPercent = toNum(course.overallPercent, null);
   const currentPercent = computedCurrent !== null ? computedCurrent : officialPercent;
+  // A reported grade is a label, never an inferred percentage. Keep AP's
+  // existing percentage-based rounding when both fields are supplied.
+  const officialLetter = String(course.overallLetter || course.overallGrade || '').trim()
+    .replace(/^([1-7])\s*\/\s*7$/, '$1').replace(/＊/g, '*');
+  const programmeGrades = ['ibdp-newui', 'alevel-classic'].includes(rules?.profileId);
+  const manualBand = bandByLabel(override.gradeLabel, rules);
+  const reportedBand = (programmeGrades || currentPercent === null) ? bandByLabel(officialLetter, rules) : null;
+  const directBand = manualBand || reportedBand;
+  const gradeSource = manualBand ? 'manual' : reportedBand ? 'reported' : currentPercent !== null ? 'percent' : '';
+  const canSimulate = currentPercent !== null;
   const matchesOfficial = computedCurrent !== null && officialPercent !== null
     ? Math.abs(computedCurrent - officialPercent) <= 0.15
     : null;
@@ -472,16 +484,17 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     : roundWithMode(finalWeight || 20, precision, rounding);
 
   // 预测最终总评（若用户在滑块里设定了 finalExamPercent）
-  const simulatedFinal = toNum(simulation.finalExamPercent, null);
+  const simulatedFinal = canSimulate ? toNum(simulation.finalExamPercent, null) : null;
   let effectivePercent = currentPercent;
   if (simulatedFinal !== null) {
     effectivePercent = roundWithMode(preFinalContribution + simulatedFinal * (normalizedFinalWeight / 100), precision, rounding);
-  } else if (hasAnyHypOrOverride && computedEffective !== null) {
+  } else if (canSimulate && hasAnyHypOrOverride && computedEffective !== null) {
     effectivePercent = computedEffective;
   }
 
-  const currentBand = scoreToBand(currentPercent, rules);
-  const effectiveBand = scoreToBand(effectivePercent, rules);
+  const currentBand = directBand || scoreToBand(currentPercent, rules);
+  const hasSimulation = simulatedFinal !== null || (canSimulate && hasAnyHypOrOverride && computedEffective !== null);
+  const effectiveBand = hasSimulation ? scoreToBand(effectivePercent, rules) : currentBand;
   const unweightedPoint = effectiveBand.unweightedGpa !== null
     ? roundWithMode(effectiveBand.unweightedGpa, gpaPrecision, rounding)
     : null;
@@ -491,7 +504,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     : null;
 
   // 为所有等级计算「期末至少要考多少分」反推矩阵（支持 .5 四舍五入实际过线）
-  const targetMatrix = getSortedBands(rules)
+  const targetMatrix = (canSimulate ? getSortedBands(rules) : [])
     .filter((b) => b.minPercent > 0)
     .map((band) => {
       const effThreshold = effectiveBandThreshold(band.minPercent, rules);
@@ -518,7 +531,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
 
   const sortedBands = getSortedBands(rules);
   const targetBand = bandByLabel(targetLabel, rules) || sortedBands[0] || null;
-  const reqForTarget = targetBand
+  const reqForTarget = canSimulate && targetBand
     ? solveRequiredFinal({
       targetPercent: effectiveBandThreshold(targetBand.minPercent, rules),
       preFinalContribution,
@@ -529,7 +542,8 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     })
     : null;
 
-  const nextBand = nextBandAbove(currentPercent, rules);
+  const nextBand = directBand && directBand.label !== scoreToBand(currentPercent, rules).label
+    ? null : nextBandAbove(currentPercent, rules);
   const gapToNext = nextBand && currentPercent !== null
     ? roundWithMode(effectiveBandThreshold(nextBand.minPercent, rules) - currentPercent, precision, rounding)
     : null;
@@ -549,7 +563,10 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     totalWeight: roundWithMode(effectiveWeightTotal, precision, rounding),
     currentPercent,
     officialPercent,
-    officialLetter: course.overallLetter || '',
+    officialLetter,
+    gradeSource,
+    canSimulate,
+    hasSimulation,
     matchesOfficial,
     currentBand,
     effectivePercent,
