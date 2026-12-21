@@ -167,8 +167,15 @@ export function createSamplePreviewDataset() {
         ],
       },
     ],
+    messages: [
+      { id: 'preview_notice', kind: 'announcement', courseId: '10000102', title: '本周实验课调至物理实验室',
+        detail: '周三的实验课改在物理实验室进行。请带好实验记录本和计算器，提前五分钟到达。课前读完实验说明的第一部分。', createdAt: new Date(Date.now() - 30 * 60000).toISOString(), read: false },
+      { id: 'preview_message', kind: 'private', courseId: '10000105', title: '关于你的写作提纲',
+        detail: '第二段的例子很清楚。下次写作课前，请再补充一句，解释这个例子如何支持你的观点。', createdAt: new Date(Date.now() - 7200000).toISOString(), read: false },
+      { id: 'preview_school', kind: 'notice', title: '图书馆开放时间调整', detail: '本周五图书馆提前一小时闭馆。', createdAt: relIso(-1, 8, 30), read: true, starred: true },
+    ],
     tasks: [
-      { id: 'p_1', courseId: '10000101', courseName: 'AP Chemistry 10', title: 'Stoichiometry Practice Problems', typeTag: 'Summative', categoryName: 'Homework & Classwork', status: 'submitted', statusText: 'Not Assessed Yet', dueDate: relIso(-4, 23, 59), score: null, maxScore: 100 },
+      { id: 'p_1', courseId: '10000101', courseName: 'AP Chemistry 10', title: 'Stoichiometry Practice Problems', typeTag: 'Summative', categoryName: 'Homework & Classwork', status: 'submitted', statusText: 'Not Assessed Yet', dueDate: relIso(-4, 23, 59), score: null, maxScore: 100, teacherComment: '请在计算过程中写出单位，并检查最后一步的有效数字。' },
       { id: 'p_2', courseId: '10000102', courseName: 'AP Physics I', title: 'Lab Report: Conservation of Momentum', typeTag: 'Summative', categoryName: 'Labs', status: 'upcoming', dueDate: relIso(0, 23, 59), score: null, maxScore: 40 },
       { id: 'p_3', courseId: '10000104', courseName: 'AP Calculus BC 10', title: 'Series & Convergence Problem Set', typeTag: 'Formative', categoryName: 'Practice & Quizzes', status: 'upcoming', dueDate: relIso(2, 21, 0), score: null, maxScore: 30 },
       { id: 'p_4', courseId: '10000105', courseName: 'PreAP English', title: 'Rhetorical Analysis Essay Draft', typeTag: 'Summative', categoryName: 'Essays & Projects', status: 'upcoming', dueDate: relIso(4, 22, 0), score: null, maxScore: 50 },

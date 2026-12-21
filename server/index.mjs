@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { GPA_RULE_TEMPLATES, PROFILES } from '../profiles/index.js';
 import { exportTasksToIcs } from '../shared/ical.js';
+import { buildInbox } from '../shared/inbox.js';
 import { LocalStore, toLocalDayKey } from './store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -152,10 +153,11 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         return sendJson(res, 200, {
           ok: true,
           app: 'ManageBac+ Local Server',
-          version: '0.5.3',
+          version: '0.6.0',
           source: st.dataset.source,
           courseCount: (st.dataset.courses || []).length,
           taskCount: (st.dataset.tasks || []).length,
+          unreadCount: buildInbox(st).filter(item => !item.read).length,
           syncedAt: st.dataset.syncedAt,
           weightingMode: st.settings.gpaRules?.weightingMode || 'none',
           lastSyncReport: st.lastSyncReport || null,
@@ -222,6 +224,17 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         const localDone = store.toggleTaskDone(decodeURIComponent(taskDoneMatch[1]), body.done);
         emitStateUpdated('tasks_done');
         return sendJson(res, 200, { ok: true, localDone });
+      }
+
+      if (pathname === '/api/inbox' && req.method === 'PATCH') {
+        const body = await readJsonBody(req);
+        if (!Array.isArray(body?.ids) || !body.ids.length || !body.ids.every(id => typeof id === 'string')
+          || (typeof body.read !== 'boolean' && typeof body.starred !== 'boolean')) {
+          return sendJson(res, 400, { ok: false, error: 'invalid_inbox_update' });
+        }
+        store.updateInbox(body.ids, body);
+        emitStateUpdated('inbox');
+        return sendJson(res, 200, { ok: true });
       }
 
       if (pathname === '/api/events/read' && req.method === 'POST') {

@@ -96,7 +96,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
             category: 'ddl',
             severity: 'info',
             title: `新任务：${t.title}`,
-            detail: `${t.courseName || ''}${t.dueDate ? ` · 截止 ${t.dueDate.slice(0, 10)}` : ''}`,
+            detail: `${t.courseName || ''}${t.dueDate ? ` · 截止 ${formatEventDue(t)}` : ''}`,
             courseId: t.courseId,
             taskId: t.id,
             url: t.url || '',
@@ -115,7 +115,7 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
         category: 'ddl',
         severity: 'warning',
         title: `DDL 变更：${t.title}`,
-        detail: `${old.dueDate ? old.dueDate.slice(0, 10) : '未定'} → ${t.dueDate.slice(0, 10)}`,
+        detail: `${formatEventDue(old)} → ${formatEventDue(t)}`,
         courseId: t.courseId,
         taskId: t.id,
         url: t.url || '',
@@ -160,12 +160,12 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
     const newComment = String(t.teacherComment || '').trim();
     if (newComment && newComment !== oldComment) {
       events.push({
-        id: `task_comment:${t.id}:${newComment.slice(0, 32)}`,
+        id: `task_comment:${t.id}:${nowIso}`,
         type: 'new_comment',
         category: 'grade',
         severity: 'info',
         title: oldComment ? `评语更新：${t.title}` : `新评语：${t.title}`,
-        detail: `${t.courseName ? `${t.courseName} · ` : ''}${newComment.slice(0, 80)}`,
+        detail: newComment.slice(0, 1500),
         courseId: t.courseId,
         taskId: t.id,
         url: t.url || '',
@@ -211,6 +211,16 @@ export function diffSnapshots(prev, next, nowIso = new Date().toISOString()) {
   }
 
   return events;
+}
+
+function formatEventDue(task) {
+  if (!task.dueDate) return '未定';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(task.dueDate)) return task.dueDate;
+  const d = new Date(task.dueDate);
+  if (!Number.isFinite(d.getTime())) return '未定';
+  const pad = n => String(n).padStart(2, '0');
+  const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return task.dueTimeExplicit === false ? day : `${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function classifyTaskBucket(task, localDoneMap = {}, now = new Date()) {

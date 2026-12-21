@@ -1039,7 +1039,7 @@ function parseCoreTasks(doc, origin, courseId = '', courseName = '', courseCateg
       && !/^(?:add|leave|no|view)\s+comments?$/i.test(rawComment)
       && !/^comments?\s*(?:\(\s*0\s*\))?$/i.test(rawComment)
       && !/^\d+$/.test(rawComment)
-    ) ? rawComment.slice(0, 500) : '';
+    ) ? rawComment.slice(0, 1500) : '';
 
     const submissionType = detectSubmissionType(container, cardTextWithoutTitle);
     const description = extractTaskDescription(container, title, teacherComment);
@@ -1906,7 +1906,8 @@ function collectCurrentPage() {
     if (completion) currentCourse.completionStats = completion;
   }
 
-  const tasks = parseCoreTasks(document, origin, currentCid, currentCourse?.name || '', currentCourse?.categories || []);
+  const listPage = INBOX_LIST.test(location.pathname) || CLASS_LIST.test(location.pathname);
+  const tasks = listPage ? [] : parseCoreTasks(document, origin, currentCid, currentCourse?.name || '', currentCourse?.categories || []);
   const courseMetaMap = new Map();
   if (currentCourse) {
     courseMetaMap.set(currentCourse.id, {
@@ -1921,6 +1922,7 @@ function collectCurrentPage() {
   return {
     schoolName,
     schoolOrigin: origin,
+    messages: parseMessageList(document, origin),
     semester,
     courses,
     tasks,
@@ -1942,6 +1944,7 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
     const courseMap = new Map(base.courses.map((c) => [c.id, c]));
     const taskMap = new Map(base.tasks.map((t) => [t.id, t]));
     const courseMetaMap = new Map(base.courseMetaMap);
+    const feeds = new Set(discoverMessageLists(document, origin));
     const warnings = [];
     let semester = base.semester;
     const attendance = null;
@@ -1977,6 +1980,7 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
         if (resp.ok) {
           if (resp.url && extractClassId(new URL(resp.url).pathname) !== course.id) throw new Error('课程页面跳转，请检查登录状态');
           const doc = new DOMParser().parseFromString(await resp.text(), 'text/html');
+          for (const href of discoverMessageLists(doc, origin, course.id)) feeds.add(href);
           let catAvg = parseTaskCategoryAverages(doc);
           let completion = parseCompletionStats(doc);
           let turboTasks = [];
@@ -2041,6 +2045,8 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
       await new Promise((r) => setTimeout(r, 140));
     }
 
+    const collected = await collectMessageLists(feeds, origin, silent);
+    const messages = [...base.messages, ...collected];
     const buildPayload = (mode) => {
       const allTasks = Array.from(taskMap.values());
       const payload = {
@@ -2049,11 +2055,17 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
         semester,
         courses,
         tasks: allTasks,
+        messages,
         timetable,
         attendance,
         syncReport: buildSyncReport(mode, courses, allTasks, courseMetaMap, warnings),
       };
       if (timetableIcs) payload.timetableIcs = timetableIcs;
+      payload.syncReport.inbox = {
+        lists: feeds.size,
+        fromList: collected.length,
+        fromPage: base.messages.length,
+      };
       return payload;
     };
 
@@ -2145,7 +2157,7 @@ function stopNavObserver() {
 async function pushCurrentPageLive(force = false) {
   if (isBgSweepTab() || isSyncing) return;
   const partial = collectCurrentPage();
-  if (!partial.courses.length && !partial.tasks.length && !hasTimetableData(partial.timetable)) return;
+  if (!partial.courses.length && !partial.tasks.length && !partial.messages.length && !hasTimetableData(partial.timetable)) return;
 
   const currentCid = extractClassId(location.pathname);
   const currentCourse = partial.courses.find((c) => c.id === currentCid);
@@ -2154,6 +2166,7 @@ async function pushCurrentPageLive(force = false) {
     partial.courses.map((c) => c.id),
     partial.tasks.map((t) => [t.id, t.status, t.score, t.dueDate]),
     partial.timetable.datedEvents, partial.timetable.slots,
+    partial.messages,
     currentCourse?.overallPercent ?? null,
     currentCourse?.categories,
     currentCourse?.completionStats?.total ?? null,
@@ -2167,6 +2180,7 @@ async function pushCurrentPageLive(force = false) {
     semester: partial.semester,
     courses: partial.courses,
     tasks: partial.tasks,
+    messages: partial.messages,
     timetable: partial.timetable,
     syncReport: buildSyncReport('current_page', partial.courses, partial.tasks, partial.courseMetaMap, []),
   };
@@ -2230,9 +2244,10 @@ function toggleMenu() {
   const menu = document.createElement('div');
   menu.id = MENU_ID;
   menu.innerHTML = `
-    <div class="mbp2-head">ManageBac+ Collector v0.5.3</div>
+    <div class="mbp2-head">ManageBac+ Collector v0.6.0</div>
     <button type="button" data-act="sync">同步全部课程到网页</button>
     <button type="button" data-act="open">打开 Web 工作台</button>
+    <button type="button" data-act="inbox">打开消息中心</button>
     <button type="button" data-act="gpa">配置 GPA 规则</button>
     <button type="button" data-act="dark">切换网页深色模式</button>
     <button type="button" data-act="diag">发送脱敏 DOM 诊断</button>
@@ -2249,6 +2264,9 @@ function toggleMenu() {
       if (!result.ok) updatePillState(result.hint || '同步失败，请检查工作台连接', true);
     } else if (act === 'open') {
       window.open(WEB_APP_URL, '_blank', 'noopener');
+      menu.remove();
+    } else if (act === 'inbox') {
+      window.open(`${WEB_APP_URL}/#messages`, '_blank', 'noopener');
       menu.remove();
     } else if (act === 'gpa') {
       window.open(`${WEB_APP_URL}/#gpa-rules`, '_blank', 'noopener');
@@ -2349,6 +2367,12 @@ function scheduleLiveAutoSync(enabled, intervalSeconds) {
 // 非后台补全标签页时：挂载极简胶囊、启动 30s/60s 自动全量同步、监听 SPA/Turbo 导航
 if (!isBgSweepTab()) {
   mountPill();
+  // The bell loads a notification drawer without a URL change. Observe this short load too.
+  document.addEventListener('click', (e) => {
+    if (e.target.closest?.('a[href$="/student/notifications"], #mnn-sidebar-content, #js-messages-and-notifications-list-container')) {
+      startNavWatchWindow();
+    }
+  }, true);
   setTimeout(async () => {
     try {
       const check = await sendBg({ type: 'GET_AUTO_SYNC_CONFIG' });
@@ -2358,7 +2382,8 @@ if (!isBgSweepTab()) {
       if (enabled) {
         const result = await sendBg({ type: 'TRIGGER_SYNC', silent: true });
         // 全量同步可能由另一个标签页处理，当前打开的指定周仍要单独采集。
-        if (result.ok && !result.skipped && !TIMETABLE_ROUTE.test(location.pathname)) return;
+        if (result.ok && !result.skipped && !TIMETABLE_ROUTE.test(location.pathname)
+          && !INBOX_LIST.test(location.pathname) && !CLASS_LIST.test(location.pathname)) return;
       }
     } catch { /* fallback to lightweight incremental sync */ }
     startNavWatchWindow();
