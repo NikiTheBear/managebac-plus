@@ -98,7 +98,8 @@ async function checkServerHealth() {
 async function pushSync(payload, silent = false) {
   const nowIso = new Date().toISOString();
   const storagePatch = {
-    mbp_last_payload: payload,
+    // Message previews belong only in the local database, not a second extension cache.
+    mbp_last_payload: { ...payload, messages: [] },
     mbp_last_sync_at: nowIso,
   };
   if (payload?.syncReport && payload.syncReport.mode !== 'current_page') {
@@ -119,15 +120,16 @@ async function pushSync(payload, silent = false) {
     if (data?.lastSyncReport) resPatch.mbp_last_sync_report = data.lastSyncReport;
     await chrome.storage.local.set(resPatch).catch(() => {});
 
-    if (data.newEventsCount > 0) {
-      await chrome.action.setBadgeText({ text: String(data.newEventsCount) });
+    if (Number.isInteger(data.unreadCount) || data.newEventsCount > 0) {
+      const count = data.unreadCount ?? data.newEventsCount;
+      await chrome.action.setBadgeText({ text: count ? String(count) : '' });
       await chrome.action.setBadgeBackgroundColor({ color: '#0D9488' });
-      if (!silent && chrome.notifications?.create) {
+      if (data.newEventsCount > 0 && !silent && chrome.notifications?.create) {
         chrome.notifications.create(`sync_${Date.now()}`, {
           type: 'basic',
           iconUrl: chrome.runtime.getURL('icons/icon128.png'),
           title: 'ManageBac+ 检测到新变动',
-          message: `新增 ${data.newEventsCount} 条成绩或作业动态，点击查看网页看板。`,
+          message: `有 ${data.newEventsCount} 条新动态，点击打开消息中心。`,
         });
       }
     }
@@ -308,7 +310,7 @@ chrome.alarms?.onAlarm?.addListener(async (alarm) => {
 });
 
 chrome.notifications.onClicked.addListener(() => {
-  chrome.tabs.create({ url: WEB_API });
+  chrome.tabs.create({ url: `${WEB_API}/#messages` });
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -372,6 +374,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           chrome.storage.local.get(['mbp_last_result', 'mbp_last_sync_report', 'mbp_last_sync_at']),
           getAutoSyncConfig(),
         ]);
+        if (Number.isInteger(health.unreadCount)) {
+          await chrome.action.setBadgeText({ text: health.unreadCount ? String(health.unreadCount) : '' });
+        }
         sendResponse({
           health,
           local,

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, getProfileById } from '../profiles/index.js';
 import { diffSnapshots } from '../shared/diff.js';
+import { buildInbox, mergeMessages } from '../shared/inbox.js';
 import { evaluatePortfolio, isRulesConfigured, toNum } from '../shared/grading.js';
 import { parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
@@ -1109,6 +1110,11 @@ export class LocalStore {
     }
     next.tasks = Array.from(taskMap.values());
 
+    if (prev.schoolOrigin && prev.schoolOrigin !== next.schoolOrigin) {
+      next.messages = [];
+      next.messagesSyncedAt = null;
+    }
+    const newMessageCount = mergeMessages(next, payload.messages, nowIso);
     next.timetable = mergeSyncedTimetable(next.timetable, payload, next.courses, this.db.settings.bellSchedule, nowIso);
     if (payload.attendance && (payload.attendance.overallRate !== null || payload.attendance.present > 0 || payload.attendance.byCourse?.length > 0)) {
       next.attendance = payload.attendance;
@@ -1210,7 +1216,8 @@ export class LocalStore {
       syncedAt: nowIso,
       courseCount: next.courses.length,
       taskCount: next.tasks.length,
-      newEventsCount: newEvents.length,
+      newEventsCount: newEvents.length + newMessageCount,
+      unreadCount: buildInbox(this.db).filter(item => !item.read).length,
       weightedGpa: portfolio.weightedGpa,
       unweightedGpa: portfolio.unweightedGpa,
       rulesStatus: portfolio.rulesStatus,
@@ -1285,10 +1292,23 @@ export class LocalStore {
     return this.db.settings.localDone;
   }
 
-  markEventsRead(ids = null) {
-    const set = Array.isArray(ids) ? new Set(ids) : null;
-    this.db.events = (this.db.events || []).map((e) => (!set || set.has(e.id) ? { ...e, read: true } : e));
+  updateInbox(ids, { read, starred }) {
+    const set = new Set(ids);
+    for (const item of [...(this.db.events || []), ...(this.db.dataset.messages || [])]) {
+      if (!set.has(item.id)) continue;
+      if (typeof read === 'boolean') item.read = read;
+      if (typeof starred === 'boolean') item.starred = starred;
+    }
+    for (const task of this.db.dataset.tasks || []) {
+      if (!task.teacherComment || !set.has(`comment:${task.id}`)) continue;
+      if (typeof read === 'boolean') task.commentRead = read;
+      if (typeof starred === 'boolean') task.commentStarred = starred;
+    }
     this.save();
+  }
+
+  markEventsRead(ids = null) {
+    this.updateInbox(ids ?? this.db.events.map(e => e.id), { read: true });
     return this.db.events;
   }
 

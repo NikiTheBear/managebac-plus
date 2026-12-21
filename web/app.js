@@ -3,6 +3,8 @@
  * 零框架、零构建依赖，直接从本地 API (/api/state + SSE /api/stream) 同步状态并调用 /shared/* 引擎。
  */
 import { classifyTaskBucket, isNotAssessed } from '/shared/diff.js';
+import { buildInbox, schoolLink } from '/shared/inbox.js';
+import { renderInbox } from './inbox.js';
 import {
   effectiveBandThreshold,
   evaluatePortfolio,
@@ -19,9 +21,11 @@ import { buildWeekTimetable, resolveClassNow, summarizeAttendance } from '/share
 let appState = null;
 let sseSource = null;
 
-// TAB_META must stay declared BEFORE ui (avoids TDZ via normalizeTab)
+// TAB_META must stay declared before ui, since parseRoute reads it.
 const TAB_META = {
-  gpa: ['GPA 与算分', '全科成绩一目了然、期末总分模拟与单科深度反推'],
+  gpa: ['GPA 与算分', '查看各科成绩，模拟期末分数对 GPA 的影响'],
+  course: ['科目详情', '本课作业、消息与成绩模拟'],
+  messages: ['消息中心', '汇总学校通知、班级消息和作业反馈。已读和收藏只保存在本机。'],
   tasks: ['作业与 DDL', '自解释任务卡片、14 天压力热力条与月历管理'],
   schedule: ['智能课表', '今日与明日轮换雷达、周课表视图与一键导入/排课'],
   history: ['变动与趋势', '每日 GPA 趋势、各科彩色标尺与高信噪比成绩变动'],
@@ -29,8 +33,8 @@ const TAB_META = {
 };
 
 const ui = {
-  tab: normalizeTab((location.hash || '#gpa').replace('#', '')),
-  selectedCourseId: null,
+  ...parseRoute(location.hash),
+  inbox: { kind: '', mode: 'all', query: '', selected: '', mobileOpen: false, scroll: 0 },
   customTargetPct: {},
   nonGpaExpanded: true,
   taskView: 'timeline',
@@ -338,12 +342,15 @@ function deepClone(v) {
   return JSON.parse(JSON.stringify(v));
 }
 
-function normalizeTab(raw) {
-  if (raw in TAB_META) return raw;
-  if (raw === 'overview' || raw === 'courses') return 'gpa';
-  if (raw === 'profiles') return 'schedule';
-  return 'gpa';
+function parseRoute(hash = '') {
+  const [raw, param = ''] = hash.replace(/^#/, '').split('/');
+  const tab = Object.hasOwn(TAB_META, raw) ? raw : raw === 'profiles' ? 'schedule' : 'gpa';
+  let id = '';
+  try { id = decodeURIComponent(param); } catch { /* malformed bookmark */ }
+  return { tab, selectedCourseId: tab === 'course' ? id : '', inboxCourse: tab === 'messages' ? id : '' };
 }
+
+const courseHref = id => `#course/${encodeURIComponent(id)}`;
 
 function nullableInputNum(raw) {
   const s = String(raw ?? '').trim();
@@ -486,8 +493,9 @@ async function loadState({ forceResetDraft = false, silent = false } = {}) {
     return;
   }
   const activeId = document.activeElement?.id;
-  const caretStart = activeId === 't-q' ? document.activeElement.selectionStart : null;
-  const caretEnd = activeId === 't-q' ? document.activeElement.selectionEnd : null;
+  const searchActive = activeId === 't-q' || activeId === 'inbox-query';
+  const caretStart = searchActive ? document.activeElement.selectionStart : null;
+  const caretEnd = searchActive ? document.activeElement.selectionEnd : null;
 
   appState = next;
   ui.ssePendingUpdate = false;
@@ -496,10 +504,10 @@ async function loadState({ forceResetDraft = false, silent = false } = {}) {
   }
   render();
 
-  if (activeId === 't-q') {
-    const qEl = document.getElementById('t-q');
+  if (searchActive) {
+    const qEl = document.getElementById(activeId);
     if (qEl) {
-      qEl.focus();
+      qEl.focus({ preventScroll: true });
       if (caretStart !== null) {
         qEl.setSelectionRange(caretStart, caretEnd ?? caretStart);
       }
@@ -519,16 +527,47 @@ async function patchSettings(patch) {
   return false;
 }
 
+async function updateInbox(ids, patch) {
+  if (!ids.length) return;
+  try {
+    const res = await api('/api/inbox', { method: 'PATCH', body: { ids, ...patch } });
+    if (!res.ok) throw Error();
+    await loadState({ silent: true });
+    if (ids.length > 1) toast(`已在本机将 ${ids.length} 条消息标为已读`);
+  } catch {
+    toast('未能保存消息状态，请检查本地服务');
+  }
+}
+
 async function saveSims() {
   const res = await api('/api/simulations', { method: 'PATCH', body: appState.simulations });
   if (!res.ok) toast('保存模拟状态失败');
 }
 
-function goTab(tab) {
-  ui.tab = normalizeTab(tab);
-  location.hash = `#${ui.tab}`;
+function showRoute() {
+  const route = parseRoute(location.hash);
+  if (route.tab === 'messages' && route.inboxCourse !== ui.inboxCourse) {
+    Object.assign(ui.inbox, { mode: 'all', kind: '', query: '', selected: '', mobileOpen: false, scroll: 0 });
+  }
+  Object.assign(ui, route);
   if (ui.tab === 'gpa-rules' && !ui.rulesDraft) syncRulesDraftFromState();
   render();
+  const returnId = history.state?.focusCourse;
+  const card = returnId && document.querySelector(`[data-pick-course="${CSS.escape(returnId)}"]`);
+  (card || document.getElementById('page-title'))?.focus({ preventScroll: true });
+  window.scrollTo(0, history.state?.scrollY ?? 0);
+}
+
+function goTab(path, { replace = false } = {}) {
+  const hash = `#${path.replace(/^#/, '')}`;
+  if (replace || location.hash === hash) {
+    history.replaceState({ ...history.state, scrollY: 0 }, '', hash);
+  } else {
+    const dest = parseRoute(hash);
+    history.replaceState({ ...history.state, scrollY: window.scrollY, focusCourse: dest.selectedCourseId }, '');
+    history.pushState({ fromOverview: ui.tab === 'gpa' && dest.tab === 'course' }, '', hash);
+  }
+  showRoute();
 }
 
 /* ==================== SSE 实时推送 ==================== */
@@ -583,7 +622,7 @@ function renderBanners() {
   if (dataset.source === 'sample') {
     sourceBanner.classList.remove('hidden');
     sourceBanner.innerHTML = `
-      <span>当前为 <strong>合成样例预览</strong>（非真实账号数据，仅供体验界面与反推）。在 <code>bnds.managebac.cn</code> 点击 <strong>MB+ → 同步全部课程</strong> 即可自动切换为真实数据。</span>
+      <span><strong>合成样例预览</strong> · 同步课程后切换为你的数据</span>
       <div class="row">
         <button class="btn btn-xs" id="banner-clear" type="button">清空样例</button>
       </div>
@@ -602,14 +641,14 @@ function renderBanners() {
   const rulesDot = document.getElementById('nav-rules-dot');
   if (rulesDot) rulesDot.classList.toggle('hidden', setupCompleted && !ui.rulesDirty);
 
-  if (!rulesStatus.configured && ui.tab !== 'gpa-rules') {
+  if (!rulesStatus.configured && ['gpa', 'course'].includes(ui.tab)) {
     rulesBanner.classList.remove('hidden');
     rulesBanner.innerHTML = `
       <span>当前 GPA 规则尚未填写完整（缺少 <strong>${rulesStatus.missingCount}</strong> 项边界或绩点）。百分比均分与期末分数反推仍可正常使用；补全规则后立即解锁 GPA 计算。</span>
       <button class="btn btn-xs btn-primary" id="banner-go-rules" type="button">去配置 GPA 规则</button>
     `;
     rulesBanner.querySelector('#banner-go-rules')?.addEventListener('click', () => goTab('gpa-rules'));
-  } else if (!setupCompleted && ui.tab !== 'gpa-rules') {
+  } else if (!setupCompleted && ui.tab === 'gpa') {
     rulesBanner.classList.remove('hidden');
     rulesBanner.innerHTML = `
       <span>首次使用请确认一次你的学校 GPA 规则，点击「保存并完成配置」后配置入口会自动隐藏（双击左上角 <code>M+</code> 或按 <code>⌘⇧G</code> 可随时唤出）。</span>
@@ -643,20 +682,27 @@ function renderShell() {
   const themeBtn = document.getElementById('btn-theme');
   if (themeBtn) themeBtn.textContent = isDark ? '☀️ 炫彩日间' : '🌙 极光深色';
 
-  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
+  document.querySelectorAll('.nav-btn').forEach((b) => {
+    const current = b.dataset.tab === (ui.tab === 'course' ? 'gpa' : ui.tab);
+    b.classList.toggle('active', current);
+    if (current) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   const navRulesBtn = document.getElementById('nav-gpa-rules');
   if (navRulesBtn) {
     navRulesBtn.classList.toggle('hidden', isGpaSetupCompleted(settings) && ui.tab !== 'gpa-rules');
   }
 
   const [title, sub] = TAB_META[ui.tab] || TAB_META.gpa;
-  document.getElementById('page-title').textContent = title;
+  const activeName = ui.tab === 'course' && dataset.courses.find(c => c.id === ui.selectedCourseId)?.name;
+  document.getElementById('page-title').textContent = activeName || title;
+  document.title = `${activeName || title} · ManageBac+`;
   document.getElementById('page-sub').textContent = sub;
 
   const profileTag = document.getElementById('profile-tag');
   const activeProfile = (appState.profiles || []).find((p) => p.id === settings.profileId);
   if (profileTag && activeProfile) {
-    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.5.3`;
+    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.6.0`;
   }
 
   const dot = document.getElementById('source-dot');
@@ -686,6 +732,10 @@ function renderShell() {
 
   const hasUnread = (events || []).some((e) => !e.read && isHighSignalGradeEvent(e));
   document.getElementById('nav-event-dot').classList.toggle('hidden', !hasUnread);
+  const inboxCount = buildInbox(appState).filter(item => !item.read).length;
+  const inboxBadge = document.getElementById('nav-inbox-count');
+  inboxBadge.textContent = String(inboxCount);
+  inboxBadge.classList.toggle('hidden', !inboxCount);
 
   updateSseIndicator();
   renderBanners();
@@ -743,14 +793,6 @@ function renderGpaTab(el) {
   const primaryResults = portfolio.results.filter((r) => r.includeInGpa);
   const otherResults = portfolio.results.filter((r) => !r.includeInGpa);
   const gradedCount = basePortfolio.results.filter((r) => r.includeInGpa && r.unweightedPoint !== null).length;
-
-  if (!ui.selectedCourseId || !portfolio.results.some((r) => r.course.id === ui.selectedCourseId)) {
-    ui.selectedCourseId = primaryResults[0]?.course.id || portfolio.results[0]?.course.id;
-  }
-  const active = portfolio.results.find((r) => r.course.id === ui.selectedCourseId);
-  const cid = active.course.id;
-  const sim = simulations[cid] || {};
-  const sliderVal = sim.finalExamPercent !== undefined && sim.finalExamPercent !== null ? sim.finalExamPercent : 92;
 
   const matchedCount = portfolio.results.filter((r) => r.matchesOfficial === true).length;
   const checkedCount = portfolio.results.filter((r) => r.matchesOfficial !== null).length;
@@ -860,7 +902,6 @@ function renderGpaTab(el) {
     const theme = getSubjectTheme(r.course.name, r.track);
     const pct = r.effectivePercent;
     const bandColor = r.effectiveBand?.color || theme.accent;
-    const isSel = r.course.id === cid;
     const gpVal = rulesOk && r.includeInGpa ? coursePointOf(r, portfolio, settings) : null;
 
     const catChips = (r.categories || []).slice(0, 4).map((cat) => {
@@ -895,7 +936,7 @@ function renderGpaTab(el) {
     }
 
     return `
-      <div class="course-card ${isSel ? 'selected' : ''} ${r.includeInGpa ? '' : 'excluded'}" style="${subjectStyleVars(theme)}" data-pick-course="${esc(r.course.id)}">
+      <a class="course-card ${r.includeInGpa ? '' : 'excluded'}" href="${esc(courseHref(r.course.id))}" style="${subjectStyleVars(theme)}" data-pick-course="${esc(r.course.id)}" data-route>
         <div class="cc-top">
           <div class="cc-title-row">
             <div class="cc-icon" aria-hidden="true">${theme.icon}</div>
@@ -919,7 +960,8 @@ function renderGpaTab(el) {
           ${verdictHtml}
           ${r.matchesOfficial === true ? '<span class="muted" style="font-size:10.5px;">✓ MB一致</span>' : (r.matchesOfficial === false ? '<span style="color:var(--warn);font-size:10.5px;font-weight:650;">⚠ 权重偏差</span>' : '')}
         </div>
-      </div>
+        <span class="cc-open">查看科目详情 <span aria-hidden="true">→</span></span>
+      </a>
     `;
   };
 
@@ -947,39 +989,6 @@ function renderGpaTab(el) {
       ${hintHtml}
     `;
   };
-
-  const customTarget = ui.customTargetPct[cid] !== undefined
-    ? ui.customTargetPct[cid]
-    : (active.targetBand?.minPercent ?? 90);
-  const customReq = solveRequiredFinal({
-    targetPercent: customTarget,
-    preFinalContribution: active.preFinalContribution,
-    finalWeight: active.finalWeight,
-    currentPercent: active.currentPercent,
-    precision: rules?.precision ?? 2,
-    rounding: rules?.rounding || 'round',
-  });
-  const [customSCls, customSTxt] = statusBadge(customReq.status);
-
-  const hypTasks = Array.isArray(sim.hypotheticalTasks) ? sim.hypotheticalTasks : [];
-  const baseNoHypPort = hypTasks.length > 0
-    ? evaluatePortfolio(dataset.courses, settings, {
-      ...simulations,
-      [cid]: { ...sim, hypotheticalTasks: [] },
-    })
-    : null;
-  const hypCourseDelta = baseNoHypPort
-    ? (() => {
-      const baseRes = baseNoHypPort.results.find((r) => r.course.id === cid);
-      if (!baseRes || baseRes.effectivePercent === null || active.effectivePercent === null) return null;
-      return active.effectivePercent - baseRes.effectivePercent;
-    })()
-    : null;
-  const hypGpaDelta = baseNoHypPort && rulesOk && portfolio.primaryGpa !== null && baseNoHypPort.primaryGpa !== null
-    ? portfolio.primaryGpa - baseNoHypPort.primaryGpa
-    : null;
-  const hasOverride = Boolean(settings.courseOverrides?.[cid] && Object.keys(settings.courseOverrides[cid]).length > 0);
-  const activeTheme = getSubjectTheme(active.course.name, active.track);
 
   el.innerHTML = `
     <div class="stack">
@@ -1125,8 +1134,8 @@ function renderGpaTab(el) {
       <div class="card">
         <div class="card-head">
           <div>
-            <h2 class="card-title">全科成绩卡片（一眼看清各板块与期末底线）</h2>
-            <div class="muted">${esc(dataset.semester || '当前学期')} · 点击任意卡片直达下方单科深度反推工作台</div>
+            <h2 class="card-title">全部科目</h2>
+            <div class="muted">${esc(dataset.semester || '当前学期')} · 点击科目查看作业、消息和成绩详情</div>
           </div>
           <span class="pill pill-accent">共 ${portfolio.results.length} 门 · ${gradedCount} 门已计入 GPA</span>
         </div>
@@ -1241,20 +1250,234 @@ function renderGpaTab(el) {
         </div>
       </section>
 
+    </div>
+  `;
+
+  // Event bindings
+  el.querySelector('#hero-radar-btn')?.addEventListener('click', () => goTab('schedule'));
+  el.querySelector('#kpi-edit-rules')?.addEventListener('click', () => goTab('gpa-rules'));
+  el.querySelector('#cmd-view-all-tasks')?.addEventListener('click', () => goTab('tasks'));
+  for (const btn of el.querySelectorAll('[data-focus-roi], [data-sprint-tune]')) {
+    btn.addEventListener('click', () => goTab(courseHref(btn.dataset.focusRoi || btn.dataset.sprintTune)));
+  }
+  el.querySelector('#non-gpa-details')?.addEventListener('toggle', (e) => {
+    ui.nonGpaExpanded = Boolean(e.currentTarget.open);
+  });
+
+  // All-in-One Final Sprint Simulator — 60fps live preview + persist on change
+  const sprintSliders = Array.from(el.querySelectorAll('[data-sprint-slider]'));
+  const readPreviewSims = (changedCid) => {
+    const preview = deepClone(appState.simulations || {});
+    if (!changedCid) return preview;
+    const sl = sprintSliders.find((s) => s.dataset.sprintSlider === changedCid);
+    if (sl && !sl.disabled) {
+      if (!preview[changedCid]) preview[changedCid] = {};
+      preview[changedCid].finalExamPercent = Number(sl.value);
+    }
+    return preview;
+  };
+  const updateSprintLive = (previewSims, changedCid) => {
+    const nextPort = evaluatePortfolio(dataset.courses, settings, previewSims);
+    const nextSimGpa = nextPort.primaryGpa;
+    const nextDelta = rulesOk && baseGpaVal !== null && nextSimGpa !== null ? nextSimGpa - baseGpaVal : null;
+
+    const spSimEl = el.querySelector('#sprint-sim-gpa');
+    const spDeltaEl = el.querySelector('#sprint-sim-delta');
+    if (spSimEl) spSimEl.textContent = rulesOk ? fmtGpa(nextSimGpa, rules) : '—';
+    if (spDeltaEl) {
+      spDeltaEl.classList.remove('hidden');
+      spDeltaEl.className = `pill ${nextDelta === null ? '' : (nextDelta >= 0 ? 'pill-positive' : 'pill-danger')}`;
+      spDeltaEl.textContent = nextDelta !== null ? fmtDeltaGpa(nextDelta, rules) : '—';
+    }
+
+    const heroArc = el.querySelector('#hero-gauge-arc');
+    const heroGVal = el.querySelector('#hero-gauge-val');
+    const heroGLbl = el.querySelector('#hero-gauge-lbl');
+    const heroSimChip = el.querySelector('#hero-sim-chip');
+    const heroSimVal = el.querySelector('#hero-sim-val');
+    const heroSimDelta = el.querySelector('#hero-sim-delta');
+    if (heroArc && rulesOk && nextSimGpa !== null) {
+      heroArc.setAttribute('stroke-dashoffset', (gaugeCirc * (1 - Math.max(0, Math.min(1, nextSimGpa / maxGpa)))).toFixed(2));
+    }
+    if (heroGVal && rulesOk) heroGVal.textContent = fmtGpa(nextSimGpa, rules);
+    if (heroGLbl) heroGLbl.textContent = '模拟 GPA';
+    if (heroSimChip) {
+      heroSimChip.classList.remove('hidden');
+      heroSimChip.className = `hero-sim-chip ${nextDelta !== null && nextDelta < 0 ? 'down' : 'up'}`;
+    }
+    if (heroSimVal && rulesOk) heroSimVal.textContent = fmtGpa(nextSimGpa, rules);
+    if (heroSimDelta) heroSimDelta.textContent = nextDelta !== null ? fmtDeltaGpa(nextDelta, rules) : '';
+
+    for (const sl of sprintSliders) {
+      const scid = sl.dataset.sprintSlider;
+      const val = Number(sl.value);
+      if (scid === changedCid && !sl.disabled) {
+        const valEl = el.querySelector(`[data-sprint-val="${CSS.escape(scid)}"]`);
+        if (valEl) {
+          valEl.classList.remove('idle');
+          valEl.textContent = `${val}%`;
+        }
+      }
+      const rowRes = nextPort.results.find((r) => r.course.id === scid);
+      const bRes = baseByCourse.get(scid) || rowRes;
+      const projEl = el.querySelector(`[data-sprint-proj="${CSS.escape(scid)}"]`);
+      if (rowRes && projEl) {
+        const theme = getSubjectTheme(rowRes.course.name, rowRes.track);
+        const disabled = !(rowRes.finalWeight > 0);
+        const projPct = disabled
+          ? bRes.currentPercent
+          : (Number(rowRes.preFinalContribution || 0) + val * (rowRes.finalWeight / 100));
+        const gp = rulesOk ? coursePointOf(rowRes, nextPort, settings) : null;
+        projEl.innerHTML = buildSprintProjHtml(rowRes, bRes, projPct, gp, theme);
+      }
+    }
+  };
+
+  sprintSliders.forEach((sl) => {
+    sl.addEventListener('input', () => {
+      const scid = sl.dataset.sprintSlider;
+      updateSprintLive(readPreviewSims(scid), scid);
+    });
+    sl.addEventListener('change', async () => {
+      appState.simulations = readPreviewSims(sl.dataset.sprintSlider);
+      await saveSims();
+    });
+  });
+
+  const applySprintPreset = async (mode) => {
+    if (mode === 'reset') {
+      appState.simulations = {};
+      await saveSims();
+      toast('已清空全部模拟，已还原至 MB 官方成绩');
+      render();
+      return;
+    }
+    const nextSims = deepClone(appState.simulations || {});
+    for (const r of primaryResults) {
+      const scid = r.course.id;
+      if (r.finalWeight > 0) {
+        const bRes = baseByCourse.get(scid) || r;
+        const target = mode === 'cur'
+          ? (bRes.currentPercent !== null ? roundTo(Math.max(0, Math.min(100, bRes.currentPercent)), 1) : 90)
+          : (mode === '100' ? 100 : (mode === '95' ? 95 : 85));
+        nextSims[scid] = { ...(nextSims[scid] || {}), finalExamPercent: target };
+      }
+    }
+    appState.simulations = nextSims;
+    await saveSims();
+    const msg = mode === 'cur'
+      ? '已按当前均分设置全科期末'
+      : (mode === '100' ? '已设置全科期末 100%（极限最高）' : `已设置全科期末 ${mode}%`);
+    toast(msg);
+    render();
+  };
+  el.querySelector('#sprint-preset-cur')?.addEventListener('click', () => applySprintPreset('cur'));
+  el.querySelector('#sprint-preset-95')?.addEventListener('click', () => applySprintPreset('95'));
+  el.querySelector('#sprint-preset-100')?.addEventListener('click', () => applySprintPreset('100'));
+  el.querySelector('#sprint-preset-85')?.addEventListener('click', () => applySprintPreset('85'));
+  el.querySelector('#sprint-preset-reset')?.addEventListener('click', () => applySprintPreset('reset'));
+
+}
+
+function renderCoursePage(el) {
+  const { settings, dataset, simulations } = appState;
+  const rules = settings.gpaRules;
+  const portfolio = evaluatePortfolio(dataset.courses, settings, simulations);
+  const rulesOk = Boolean(portfolio.rulesStatus?.configured);
+  const active = portfolio.results.find((r) => r.course.id === ui.selectedCourseId);
+  if (!active) {
+    el.innerHTML = `<section class="card"><h2 class="card-title">未找到这门课</h2><p>请检查是否已同步本学期课程，或从科目列表重新打开。</p><a class="btn" href="#gpa">返回全部科目</a></section>`;
+    return;
+  }
+  const cid = active.course.id;
+  const sim = simulations[cid] || {};
+  const sliderVal = sim.finalExamPercent !== undefined && sim.finalExamPercent !== null ? sim.finalExamPercent : 92;
+
+  const customTarget = ui.customTargetPct[cid] !== undefined
+    ? ui.customTargetPct[cid]
+    : (active.targetBand?.minPercent ?? 90);
+  const customReq = solveRequiredFinal({
+    targetPercent: customTarget,
+    preFinalContribution: active.preFinalContribution,
+    finalWeight: active.finalWeight,
+    currentPercent: active.currentPercent,
+    precision: rules?.precision ?? 2,
+    rounding: rules?.rounding || 'round',
+  });
+  const [customSCls, customSTxt] = statusBadge(customReq.status);
+
+  const hypTasks = Array.isArray(sim.hypotheticalTasks) ? sim.hypotheticalTasks : [];
+  const baseNoHypPort = hypTasks.length > 0
+    ? evaluatePortfolio(dataset.courses, settings, {
+      ...simulations,
+      [cid]: { ...sim, hypotheticalTasks: [] },
+    })
+    : null;
+  const hypCourseDelta = baseNoHypPort
+    ? (() => {
+      const baseRes = baseNoHypPort.results.find((r) => r.course.id === cid);
+      if (!baseRes || baseRes.effectivePercent === null || active.effectivePercent === null) return null;
+      return active.effectivePercent - baseRes.effectivePercent;
+    })()
+    : null;
+  const hypGpaDelta = baseNoHypPort && rulesOk && portfolio.primaryGpa !== null && baseNoHypPort.primaryGpa !== null
+    ? portfolio.primaryGpa - baseNoHypPort.primaryGpa
+    : null;
+  const hasOverride = Boolean(settings.courseOverrides?.[cid] && Object.keys(settings.courseOverrides[cid]).length > 0);
+  const activeTheme = getSubjectTheme(active.course.name, active.track);
+  const courseTasks = dataset.tasks.filter(t => t.courseId === cid);
+  const pending = courseTasks.filter(t => isTaskActive(t, settings.localDone))
+    .sort((a, b) => (Date.parse(a.dueDate) || Infinity) - (Date.parse(b.dueDate) || Infinity));
+  const messages = buildInbox(appState).filter(m => m.courseId === cid);
+  const unread = messages.filter(m => !m.read);
+  const latest = unread[0] || messages[0];
+  const classPath = dataset.source === 'live' && /^\d+$/.test(cid)
+    ? schoolLink(dataset.schoolOrigin, `/student/classes/${cid}`) : '';
+  const noGrade = active.currentPercent === null && !active.categories.length;
+
+  el.innerHTML = `
+    <div class="stack course-page" style="${subjectStyleVars(activeTheme)}">
+      <div class="row-between course-nav">
+        <a class="btn btn-sm" data-route data-back-overview href="#gpa">← 全部科目</a>
+        <div class="row">
+          ${classPath ? `<a class="btn btn-sm" href="${esc(classPath)}/class_stream" target="_blank" rel="noreferrer">班级动态 ${EXT_LINK_SVG}</a>
+            <a class="btn btn-sm" href="${esc(classPath)}/discussions" target="_blank" rel="noreferrer">课程讨论 ${EXT_LINK_SVG}</a>` : ''}
+          <select id="course-switch" aria-label="切换科目">
+            ${dataset.courses.map(c => `<option value="${esc(c.id)}" ${c.id === cid ? 'selected' : ''}>${esc(c.name)}${c.code ? ` · ${esc(c.code)}` : ''}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <section class="card course-summary" aria-label="本课概览">
+        <div class="course-mark">
+          <span class="muted">当前总评</span>
+          <strong>${noGrade ? '待出分' : fmtPct(active.currentPercent, rules)} ${active.currentPercent !== null ? esc(active.currentBand.label) : ''}</strong>
+          <span>${active.includeInGpa ? `${active.credits} 学分` : '不计入 GPA'}</span>
+        </div>
+        <button type="button" id="course-tasks" class="course-summary-item">
+          <span class="course-summary-label">本课作业 · ${pending.length} 待办 <span aria-hidden="true">→</span></span>
+          <strong>${esc(pending[0]?.title || '暂无待办')}</strong>
+          <span class="muted">${pending[0] ? `截止 ${esc(formatDueWithWeekday(pending[0]))}` : `查看全部 ${courseTasks.length} 项记录`}</span>
+        </button>
+        <a href="#messages/${esc(encodeURIComponent(cid))}" data-route class="course-summary-item">
+          <span class="course-summary-label">本课消息 · ${unread.length} 未读 <span aria-hidden="true">→</span></span>
+          <strong>${esc(latest?.title || '暂无本课消息')}</strong>
+          <span class="muted">${esc(latest?.detail || '查看本课通知和老师评语')}</span>
+        </a>
+      </section>
       <!-- Single-Course Deep Workbench -->
       <div class="card" id="deep-workbench" style="${subjectStyleVars(activeTheme)}">
         <div class="card-head" style="align-items:flex-start;">
           <div>
             <div class="row">
               <span class="cc-icon" style="width:30px;height:30px;font-size:15px;" aria-hidden="true">${activeTheme.icon}</span>
-              <h2 style="margin:0;font-size:20px;letter-spacing:-0.02em;">${esc(active.course.name)}</h2>
+              <h2 class="card-title">成绩与算分</h2>
               <span class="pill track-${esc(active.track)}">${esc(TRACK_LABELS[active.track] || active.track)}</span>
               ${active.course.code ? `<span class="muted mono">${esc(active.course.code)}</span>` : ''}
               ${active.matchesOfficial === true ? '<span class="pill pill-positive">✓ 与 MB 官方总评一致</span>' : ''}
               ${active.matchesOfficial === false ? `<span class="pill pill-warn">MB 官方 ${fmtPct(active.officialPercent, rules)}（请核对权重）</span>` : ''}
             </div>
             <div class="muted" style="margin-top:6px;">
-              已出分权重 ${active.earnedWeight}% / ${active.totalWeight}% · 反推目标分类：<strong>${esc(active.finalCategoryName)} (${active.finalWeight}%)</strong>
+              ${noGrade ? '暂时没有总评或分类成绩，出分后即可试算。' : `已出分权重 ${active.earnedWeight}% / ${active.totalWeight}% · 模拟分类 <strong>${esc(active.finalCategoryName)} (${active.finalWeight}%)</strong>`}
               ${active.simulatedFinal !== null ? ` · <span style="color:var(--accent-ink);font-weight:650;">已锁定模拟期末 ${fmtPct(active.simulatedFinal, rules)}</span>` : ''}
             </div>
           </div>
@@ -1281,11 +1504,11 @@ function renderGpaTab(el) {
           </div>
         </div>
 
-        <div class="grid-calc">
+        ${noGrade ? '' : `<div class="grid-calc">
           <div class="stack">
             <div>
               <div class="row-between" style="margin-bottom:8px;">
-                <strong style="font-size:13.5px;">各板块均分与权重（Task Category Averages）</strong>
+                <strong>分类均分与权重</strong>
                 ${active.otherUngradedCats.length > 0 ? `
                   <div class="row">
                     <button class="btn btn-xs" id="btn-assume-cur" type="button">未考项按均分 (${active.currentPercent !== null ? active.currentPercent.toFixed(1) : 90}%)</button>
@@ -1361,7 +1584,7 @@ function renderGpaTab(el) {
               </details>
             </div>
 
-            <div class="hypo-panel">
+            <div class="hypo-panel" ${active.categories.length ? '' : 'hidden'}>
               <div class="row-between">
                 <strong style="font-size:13px;">+ 假设新增测验 / 作业模拟器</strong>
                 <span class="muted">
@@ -1457,142 +1680,20 @@ function renderGpaTab(el) {
               </table>
             </div>
           </div>
-        </div>
+        </div>`}
       </div>
     </div>
   `;
 
-  // Event bindings
-  el.querySelector('#hero-radar-btn')?.addEventListener('click', () => goTab('schedule'));
-  el.querySelector('#kpi-edit-rules')?.addEventListener('click', () => goTab('gpa-rules'));
-  el.querySelector('#cmd-view-all-tasks')?.addEventListener('click', () => goTab('tasks'));
-  el.querySelector('#non-gpa-details')?.addEventListener('toggle', (e) => {
-    ui.nonGpaExpanded = Boolean(e.currentTarget.open);
-  });
-
-  const jumpToWorkbench = (targetCid) => {
-    ui.selectedCourseId = targetCid;
-    renderGpaTab(el);
-    document.getElementById('deep-workbench')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  };
-  el.querySelectorAll('[data-pick-course]').forEach((c) => c.addEventListener('click', () => jumpToWorkbench(c.dataset.pickCourse)));
-  el.querySelectorAll('[data-focus-roi]').forEach((c) => c.addEventListener('click', () => jumpToWorkbench(c.dataset.focusRoi)));
-  el.querySelectorAll('[data-sprint-tune]').forEach((b) => b.addEventListener('click', () => jumpToWorkbench(b.dataset.sprintTune)));
-
-  // All-in-One Final Sprint Simulator — 60fps live preview + persist on change
-  const sprintSliders = Array.from(el.querySelectorAll('[data-sprint-slider]'));
-  const readPreviewSims = (changedCid) => {
-    const preview = deepClone(appState.simulations || {});
-    if (!changedCid) return preview;
-    const sl = sprintSliders.find((s) => s.dataset.sprintSlider === changedCid);
-    if (sl && !sl.disabled) {
-      if (!preview[changedCid]) preview[changedCid] = {};
-      preview[changedCid].finalExamPercent = Number(sl.value);
-    }
-    return preview;
-  };
-  const updateSprintLive = (previewSims, changedCid) => {
-    const nextPort = evaluatePortfolio(dataset.courses, settings, previewSims);
-    const nextSimGpa = nextPort.primaryGpa;
-    const nextDelta = rulesOk && baseGpaVal !== null && nextSimGpa !== null ? nextSimGpa - baseGpaVal : null;
-
-    const spSimEl = el.querySelector('#sprint-sim-gpa');
-    const spDeltaEl = el.querySelector('#sprint-sim-delta');
-    if (spSimEl) spSimEl.textContent = rulesOk ? fmtGpa(nextSimGpa, rules) : '—';
-    if (spDeltaEl) {
-      spDeltaEl.classList.remove('hidden');
-      spDeltaEl.className = `pill ${nextDelta === null ? '' : (nextDelta >= 0 ? 'pill-positive' : 'pill-danger')}`;
-      spDeltaEl.textContent = nextDelta !== null ? fmtDeltaGpa(nextDelta, rules) : '—';
-    }
-
-    const heroArc = el.querySelector('#hero-gauge-arc');
-    const heroGVal = el.querySelector('#hero-gauge-val');
-    const heroGLbl = el.querySelector('#hero-gauge-lbl');
-    const heroSimChip = el.querySelector('#hero-sim-chip');
-    const heroSimVal = el.querySelector('#hero-sim-val');
-    const heroSimDelta = el.querySelector('#hero-sim-delta');
-    if (heroArc && rulesOk && nextSimGpa !== null) {
-      heroArc.setAttribute('stroke-dashoffset', (gaugeCirc * (1 - Math.max(0, Math.min(1, nextSimGpa / maxGpa)))).toFixed(2));
-    }
-    if (heroGVal && rulesOk) heroGVal.textContent = fmtGpa(nextSimGpa, rules);
-    if (heroGLbl) heroGLbl.textContent = '模拟 GPA';
-    if (heroSimChip) {
-      heroSimChip.classList.remove('hidden');
-      heroSimChip.className = `hero-sim-chip ${nextDelta !== null && nextDelta < 0 ? 'down' : 'up'}`;
-    }
-    if (heroSimVal && rulesOk) heroSimVal.textContent = fmtGpa(nextSimGpa, rules);
-    if (heroSimDelta) heroSimDelta.textContent = nextDelta !== null ? fmtDeltaGpa(nextDelta, rules) : '';
-
-    for (const sl of sprintSliders) {
-      const scid = sl.dataset.sprintSlider;
-      const val = Number(sl.value);
-      if (scid === changedCid && !sl.disabled) {
-        const valEl = el.querySelector(`[data-sprint-val="${CSS.escape(scid)}"]`);
-        if (valEl) {
-          valEl.classList.remove('idle');
-          valEl.textContent = `${val}%`;
-        }
-      }
-      const rowRes = nextPort.results.find((r) => r.course.id === scid);
-      const bRes = baseByCourse.get(scid) || rowRes;
-      const projEl = el.querySelector(`[data-sprint-proj="${CSS.escape(scid)}"]`);
-      if (rowRes && projEl) {
-        const theme = getSubjectTheme(rowRes.course.name, rowRes.track);
-        const disabled = !(rowRes.finalWeight > 0);
-        const projPct = disabled
-          ? bRes.currentPercent
-          : (Number(rowRes.preFinalContribution || 0) + val * (rowRes.finalWeight / 100));
-        const gp = rulesOk ? coursePointOf(rowRes, nextPort, settings) : null;
-        projEl.innerHTML = buildSprintProjHtml(rowRes, bRes, projPct, gp, theme);
-      }
-    }
-  };
-
-  sprintSliders.forEach((sl) => {
-    sl.addEventListener('input', () => {
-      const scid = sl.dataset.sprintSlider;
-      updateSprintLive(readPreviewSims(scid), scid);
-    });
-    sl.addEventListener('change', async () => {
-      appState.simulations = readPreviewSims(sl.dataset.sprintSlider);
-      await saveSims();
-    });
-  });
-
-  const applySprintPreset = async (mode) => {
-    if (mode === 'reset') {
-      appState.simulations = {};
-      await saveSims();
-      toast('已清空全部模拟，已还原至 MB 官方成绩');
-      renderGpaTab(el);
-      return;
-    }
-    const nextSims = deepClone(appState.simulations || {});
-    for (const r of primaryResults) {
-      const scid = r.course.id;
-      if (r.finalWeight > 0) {
-        const bRes = baseByCourse.get(scid) || r;
-        const target = mode === 'cur'
-          ? (bRes.currentPercent !== null ? roundTo(Math.max(0, Math.min(100, bRes.currentPercent)), 1) : 90)
-          : (mode === '100' ? 100 : (mode === '95' ? 95 : 85));
-        nextSims[scid] = { ...(nextSims[scid] || {}), finalExamPercent: target };
-      }
-    }
-    appState.simulations = nextSims;
-    await saveSims();
-    const msg = mode === 'cur'
-      ? '已按当前均分设置全科期末'
-      : (mode === '100' ? '已设置全科期末 100%（极限最高）' : `已设置全科期末 ${mode}%`);
-    toast(msg);
-    renderGpaTab(el);
-  };
-  el.querySelector('#sprint-preset-cur')?.addEventListener('click', () => applySprintPreset('cur'));
-  el.querySelector('#sprint-preset-95')?.addEventListener('click', () => applySprintPreset('95'));
-  el.querySelector('#sprint-preset-100')?.addEventListener('click', () => applySprintPreset('100'));
-  el.querySelector('#sprint-preset-85')?.addEventListener('click', () => applySprintPreset('85'));
-  el.querySelector('#sprint-preset-reset')?.addEventListener('click', () => applySprintPreset('reset'));
-
   // Deep workbench bindings
+  el.querySelector('#course-switch').addEventListener('change', e => {
+    goTab(courseHref(e.target.value), { replace: true });
+  });
+  el.querySelector('#course-tasks').addEventListener('click', () => {
+    Object.assign(ui, { taskCourse: cid, taskQuickFilter: 'all', taskQuery: '', taskDayFilter: null,
+      taskView: pending.length ? 'timeline' : 'archive', addTaskOpen: false });
+    goTab('tasks');
+  });
   const saveOverride = (patch) => {
     const cur = settings.courseOverrides?.[cid] || {};
     patchSettings({ courseOverrides: { [cid]: { ...cur, ...patch } } });
@@ -1612,7 +1713,7 @@ function renderGpaTab(el) {
       s.categoryOverrides = { ...(s.categoryOverrides || {}), [inp.dataset.catSim]: toNum(inp.value, active.defaultOtherAssume) };
       appState.simulations[cid] = s;
       await saveSims();
-      renderGpaTab(el);
+      render();
     });
   });
 
@@ -1622,7 +1723,7 @@ function renderGpaTab(el) {
     s.otherAssumePercent = active.currentPercent ?? 90;
     appState.simulations[cid] = s;
     await saveSims();
-    renderGpaTab(el);
+    render();
   });
 
   el.querySelector('#btn-assume-100')?.addEventListener('click', async () => {
@@ -1631,7 +1732,7 @@ function renderGpaTab(el) {
     s.otherAssumePercent = 100;
     appState.simulations[cid] = s;
     await saveSims();
-    renderGpaTab(el);
+    render();
   });
 
   el.querySelector('#btn-save-ec')?.addEventListener('click', () => {
@@ -1673,7 +1774,7 @@ function renderGpaTab(el) {
     appState.simulations[cid] = s;
     await saveSims();
     toast('已加入假设任务并重算');
-    renderGpaTab(el);
+    render();
   });
 
   el.querySelectorAll('[data-del-hypo]').forEach((btn) => {
@@ -1685,7 +1786,7 @@ function renderGpaTab(el) {
       s.hypotheticalTasks = list;
       appState.simulations[cid] = s;
       await saveSims();
-      renderGpaTab(el);
+      render();
     });
   });
 
@@ -1707,6 +1808,7 @@ function renderGpaTab(el) {
   });
 
   const slider = el.querySelector('#sim-slider');
+  if (!slider) return;
   const lbl = el.querySelector('#sim-exam-lbl');
   const metrics = el.querySelector('#sim-metrics');
   const updatePreview = () => {
@@ -1777,7 +1879,7 @@ function renderGpaTab(el) {
     }
     appState.simulations[cid] = s;
     await saveSims();
-    renderGpaTab(el);
+    render();
   });
 }
 
@@ -3156,7 +3258,7 @@ function renderHistoryTab(el) {
             const bw = Math.max(8, xPos(item.pct) - padL);
             const badgeText = item.band?.label || '—';
             return `
-              <g class="ruler-bar-row" data-jump-course="${esc(item.id)}">
+              <a href="${esc(courseHref(item.id))}" data-route class="ruler-bar-row" aria-label="${esc(item.name)} 科目详情">
                 <title>${esc(item.name)}：${fmtPct(item.pct, rules)} (${esc(badgeText)}) · 点击打开反推工作台</title>
                 <rect class="ruler-row-bg" x="4" y="${ry + 2}" width="${W - 8}" height="${rowH - 4}" rx="9" fill="transparent" />
                 <text x="${padL - 12}" y="${by + barH / 2 + 4.5}" text-anchor="end" font-size="12" font-weight="660" fill="var(--ink)">${esc(item.theme.icon)} ${esc(item.shortName)}</text>
@@ -3165,7 +3267,7 @@ function renderHistoryTab(el) {
                 <text x="${padL + chartW + 12}" y="${by + barH / 2 + 4.5}" text-anchor="start" font-size="12" font-weight="780" fill="var(--ink)" style="font-variant-numeric:tabular-nums;">${fmtPct(item.pct, rules)}</text>
                 <rect x="${padL + chartW + 72}" y="${by}" width="38" height="${barH}" rx="10" fill="${esc(item.theme.accent)}" fill-opacity="0.16" />
                 <text x="${padL + chartW + 91}" y="${by + barH / 2 + 4}" text-anchor="middle" font-size="10.5" font-weight="760" fill="${esc(item.theme.accent)}">${esc(badgeText)}</text>
-              </g>
+              </a>
             `;
           }).join('')}
 
@@ -3282,19 +3384,8 @@ function renderHistoryTab(el) {
     ui.historyCourseId = e.target.value;
     renderHistoryTab(el);
   });
-  el.querySelectorAll('[data-jump-course]').forEach((row) => {
-    row.addEventListener('click', () => {
-      ui.selectedCourseId = row.dataset.jumpCourse;
-      goTab('gpa');
-      setTimeout(() => {
-        document.getElementById('deep-workbench')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 40);
-    });
-  });
   el.querySelector('#btn-read-all')?.addEventListener('click', async () => {
-    await api('/api/events/read', { method: 'POST', body: {} });
-    toast('已全部标记已读');
-    loadState();
+    await updateInbox(gradeEvents.filter(item => !item.read).map(item => item.id), { read: true });
   });
 }
 
@@ -3766,6 +3857,10 @@ function render() {
   try {
     renderShell();
     if (ui.tab === 'gpa') renderGpaTab(el);
+    else if (ui.tab === 'course') renderCoursePage(el);
+    else if (ui.tab === 'messages') renderInbox(el, appState, ui, {
+      esc, courseHref, updateInbox, formatDueWithWeekday, extIcon: EXT_LINK_SVG,
+    });
     else if (ui.tab === 'tasks') renderTasksTab(el);
     else if (ui.tab === 'schedule') renderScheduleTab(el);
     else if (ui.tab === 'history') renderHistoryTab(el);
@@ -3778,6 +3873,14 @@ function render() {
   }
 }
 
+if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+document.getElementById('view').addEventListener('click', e => {
+  const link = e.target.closest('a[data-route]');
+  if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  if (link.hasAttribute('data-back-overview') && history.state?.fromOverview) history.back();
+  else goTab(link.getAttribute('href'));
+});
 document.querySelectorAll('#nav .nav-btn').forEach((b) => {
   b.addEventListener('click', () => goTab(b.dataset.tab));
 });
@@ -3800,13 +3903,7 @@ window.addEventListener('keydown', (e) => {
     toast('已通过快捷键打开 GPA 规则配置');
   }
 });
-window.addEventListener('hashchange', () => {
-  const h = normalizeTab((location.hash || '#gpa').replace('#', ''));
-  if (h !== ui.tab) {
-    ui.tab = h;
-    render();
-  }
-});
+window.addEventListener('hashchange', showRoute);
 
 connectSse();
 loadState({ forceResetDraft: true });

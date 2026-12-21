@@ -32,6 +32,8 @@ async function refresh() {
   const res = await send({ type: 'GET_POPUP_STATE' });
   const pill = document.getElementById('status-pill');
   const online = Boolean(res?.health?.online);
+  const unread = res?.health?.unreadCount;
+  document.getElementById('btn-inbox').textContent = unread ? `消息中心 · ${unread} 条未读` : '消息中心';
   pill.textContent = online ? '网页已连接' : '网页未启动';
   pill.className = `pill ${online ? 'online' : 'offline'}`;
 
@@ -124,6 +126,10 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
 
 document.getElementById('btn-open').addEventListener('click', () => {
   chrome.tabs.create({ url: WEB_URL });
+});
+
+document.getElementById('btn-inbox').addEventListener('click', () => {
+  chrome.tabs.create({ url: `${WEB_URL}/#messages` });
 });
 
 document.getElementById('btn-gpa').addEventListener('click', () => {

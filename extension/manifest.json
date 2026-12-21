@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "ManageBac+ Collector",
   "short_name": "MB+ Collector",
-  "version": "0.5.3",
-  "description": "ManageBac+ 轻量采集扩展：精准读取 BNDS New UI 课程、Task Category Averages（含 turbo-frame/后台标签页补全）与作业，实时同步至本地 Web 工作台。",
+  "version": "0.6.0",
+  "description": "将学生可见的课程、课表、作业、成绩和站内消息列表摘要同步至本机 ManageBac+ 工作台。",
   "permissions": [
     "storage",
     "alarms",
