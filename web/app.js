@@ -19,8 +19,11 @@ import {
   toNum,
 } from '/shared/grading.js';
 import { buildWeekTimetable, resolveClassNow, summarizeAttendance } from '/shared/schedule.js';
+import { exportTasksToIcs } from '/shared/ical.js';
 
 let appState = null;
+const IS_EXTENSION_RUNTIME = Boolean(globalThis.chrome?.runtime?.id && location.protocol === 'chrome-extension:');
+let storageListenerRegistered = false;
 let sseSource = null;
 
 // TAB_META must stay declared before ui, since parseRoute reads it.
@@ -533,11 +536,58 @@ function toast(msg) {
   toast._t = setTimeout(() => el.classList.add('hidden'), 2600);
 }
 
+function downloadBlobFile(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function downloadDeadlinesIcs() {
+  const ics = exportTasksToIcs(appState?.dataset?.tasks || [], 'ManageBac+ Deadlines');
+  downloadBlobFile(ics, 'managebac-deadlines.ics', 'text/calendar;charset=utf-8');
+}
+
 async function api(path, options = {}) {
+  if (IS_EXTENSION_RUNTIME) {
+    return new Promise((resolve) => {
+      try {
+        let body = options.body;
+        if (typeof body === 'string') {
+          try { body = JSON.parse(body); } catch { /* keep raw string */ }
+        }
+        globalThis.chrome.runtime.sendMessage(
+          {
+            type: 'WORKBENCH_API',
+            method: options.method || 'GET',
+            pathname: path,
+            body,
+          },
+          (res) => {
+            const err = globalThis.chrome.runtime?.lastError;
+            if (err) {
+              resolve({ ok: false, error: err.message || 'extension_api_failed' });
+              return;
+            }
+            resolve(res?.data ?? { ok: false, error: res?.reason || 'extension_api_failed' });
+          },
+        );
+      } catch (err) {
+        resolve({ ok: false, error: err?.message || 'extension_api_failed' });
+      }
+    });
+  }
   const r = await fetch(path, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: options.body !== undefined
+      ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body))
+      : undefined,
   });
   const data = await r.json().catch(() => ({ ok: false, error: `http_${r.status}` }));
   if (!r.ok && data.ok !== false) return { ok: false, error: `http_${r.status}` };
@@ -558,7 +608,9 @@ function syncRulesDraftFromState() {
 async function loadState({ forceResetDraft = false, silent = false } = {}) {
   const next = await api('/api/state');
   if (!next || next.ok === false) {
-    if (!silent) toast('读取本地服务失败，请确认服务已启动');
+    if (!silent) {
+      toast(IS_EXTENSION_RUNTIME ? '读取扩展本地数据失败，请刷新页面或检查扩展状态' : '读取本地服务失败，请确认服务已启动');
+    }
     return;
   }
   const activeId = document.activeElement?.id;
@@ -645,10 +697,31 @@ function updateSseIndicator() {
   const lbl = document.getElementById('sse-label');
   if (!dot || !lbl) return;
   dot.classList.toggle('on', ui.sseConnected);
-  lbl.textContent = ui.sseConnected ? '实时同步通道已连接' : '实时通道重连中…';
+  if (IS_EXTENSION_RUNTIME) {
+    lbl.textContent = '扩展本地直连 · 实时同步';
+  } else {
+    lbl.textContent = ui.sseConnected ? '实时同步通道已连接' : '实时通道重连中…';
+  }
 }
 
 function connectSse() {
+  if (IS_EXTENSION_RUNTIME) {
+    ui.sseConnected = true;
+    updateSseIndicator();
+    if (!storageListenerRegistered && globalThis.chrome?.storage?.onChanged) {
+      storageListenerRegistered = true;
+      globalThis.chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== 'local' || !changes?.mbp_db_rev) return;
+        if (ui.tab === 'gpa-rules' && ui.rulesDirty) {
+          ui.ssePendingUpdate = true;
+          renderBanners();
+          return;
+        }
+        loadState({ forceResetDraft: false, silent: true });
+      });
+    }
+    return;
+  }
   if (sseSource) {
     try { sseSource.close(); } catch { /* ignore */ }
   }
@@ -766,7 +839,7 @@ function renderShell() {
   const profileTag = document.getElementById('profile-tag');
   const activeProfile = (appState.profiles || []).find((p) => p.id === settings.profileId);
   if (profileTag && activeProfile) {
-    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.6.0`;
+    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.6.1`;
   }
 
   const dot = document.getElementById('source-dot');
@@ -2684,7 +2757,7 @@ function renderTasksTab(el) {
             <button data-tv="calendar" class="${ui.taskView === 'calendar' ? 'active' : ''}" type="button">月历</button>
           </div>
           <button class="btn btn-sm btn-primary" id="btn-toggle-add-task" type="button">${ui.addTaskOpen ? '收起表单' : '+ 添加 DDL'}</button>
-          <a class="btn btn-sm" href="/api/export.ics">导出 .ics</a>
+          <a class="btn btn-sm" href="/api/export.ics" data-export-ics>导出 .ics</a>
         </div>
       </div>
       ${!archive && ui.taskView !== 'calendar' ? `
@@ -3236,11 +3309,21 @@ function renderScheduleTab(el) {
             </div>
 
             <div class="card" style="box-shadow:none;">
-              <div class="card-head"><h3 class="card-title">数据管理</h3></div>
+              <div class="card-head" style="align-items:center;">
+                <h3 class="card-title">数据管理</h3>
+                ${IS_EXTENSION_RUNTIME
+                  ? '<span class="runtime-mode-pill ext">🟢 纯扩展零服务器模式（chrome.storage.local）</span>'
+                  : '<span class="runtime-mode-pill http">🔵 本地服务器模式（127.0.0.1:4321）</span>'}
+              </div>
               <p class="muted" style="margin:0 0 12px;line-height:1.6;">
-                所有真实数据仅保存在本机 <code>data/db.json</code>。如需体验完整界面可使用样例预览（非真实数据）；真实同步后会自动替换。
+                ${IS_EXTENSION_RUNTIME
+                  ? '所有真实数据仅保存在当前浏览器本地（<code>chrome.storage.local</code>）。导出 JSON 备份可在设备间迁移，也可无损导入本地服务器模式；样例预览仅供体验界面（真实同步后会自动替换）。'
+                  : '所有真实数据仅保存在本机 <code>data/db.json</code>。导出 JSON 备份可在设备间迁移，也可一键导入纯扩展零服务器模式；样例预览仅供体验界面（真实同步后会自动替换）。'}
               </p>
-              <div class="row">
+              <div class="row data-mgmt-actions">
+                <button class="btn btn-sm btn-primary" id="btn-export-backup" type="button">📤 导出 JSON 备份</button>
+                <button class="btn btn-sm" id="btn-import-backup" type="button">📥 导入备份 / 迁移 db.json</button>
+                <input type="file" id="inp-import-backup" accept=".json,application/json" class="hidden" />
                 <button class="btn btn-sm" id="btn-s-sample" type="button">载入样例预览 (非真实数据)</button>
                 <button class="btn btn-sm btn-danger" id="btn-s-reset" type="button">清空全部本地数据</button>
               </div>
@@ -3431,6 +3514,47 @@ function renderScheduleTab(el) {
     toast('已保存作息表');
   });
 
+  el.querySelector('#btn-export-backup')?.addEventListener('click', async () => {
+    const res = await api('/api/backup.json');
+    if (!res || res.ok === false) {
+      toast(`导出备份失败：${res?.error || '未知错误'}`);
+      return;
+    }
+    const filename = `managebac-plus-backup-${getTodayDayKey()}.json`;
+    downloadBlobFile(JSON.stringify(res, null, 2), filename, 'application/json;charset=utf-8');
+    toast(`已导出备份：${filename}`);
+  });
+
+  const backupInp = el.querySelector('#inp-import-backup');
+  el.querySelector('#btn-import-backup')?.addEventListener('click', () => {
+    backupInp?.click();
+  });
+  backupInp?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    let parsed;
+    try {
+      parsed = JSON.parse(await file.text());
+    } catch {
+      toast('备份文件 JSON 解析失败，请确认文件格式有效');
+      e.target.value = '';
+      return;
+    }
+    try {
+      const res = await api('/api/backup/import', { method: 'POST', body: parsed });
+      if (res?.ok) {
+        await loadState({ forceResetDraft: true });
+        toast(`已恢复备份：${res.courseCount} 门课程 · ${res.taskCount} 条任务 · ${res.snapshotCount} 条历史快照`);
+      } else {
+        toast(`导入备份失败：${res?.error || '未知错误'}`);
+      }
+    } catch (err) {
+      toast(`导入备份失败：${err?.message || '未知错误'}`);
+    } finally {
+      e.target.value = '';
+    }
+  });
+
   el.querySelector('#btn-s-sample')?.addEventListener('click', async () => {
     await api('/api/sample', { method: 'POST' });
     toast('已载入样例预览（非真实数据）');
@@ -3438,7 +3562,10 @@ function renderScheduleTab(el) {
   });
 
   el.querySelector('#btn-s-reset')?.addEventListener('click', async () => {
-    if (!confirm('确认清空本机 data/db.json 中的全部同步数据？')) return;
+    const msg = IS_EXTENSION_RUNTIME
+      ? '确认清空当前浏览器扩展本地存储（chrome.storage.local）中的全部同步数据？'
+      : '确认清空本机 data/db.json 中的全部同步数据？';
+    if (!confirm(msg)) return;
     await api('/api/reset', { method: 'POST' });
     toast('已清空全部本地数据');
     loadState({ forceResetDraft: true });
@@ -4413,6 +4540,13 @@ window.addEventListener('keydown', (e) => {
     goTab('gpa-rules');
     toast('已通过快捷键打开课程体系与规则');
   }
+});
+document.addEventListener('click', (e) => {
+  const link = e.target?.closest?.('a[data-export-ics]');
+  if (!link) return;
+  e.preventDefault();
+  downloadDeadlinesIcs();
+  toast('已导出 DDL 日历 (.ics)');
 });
 window.addEventListener('hashchange', showRoute);
 

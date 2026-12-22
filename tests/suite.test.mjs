@@ -23,6 +23,8 @@ import { exportTasksToIcs, parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 import { createAppServer } from '../server/index.mjs';
 import { LocalStore, toLocalDayKey } from '../server/store.mjs';
+import { StoreCore, dispatchApiRequest } from '../shared/store-core.js';
+import { buildLaunchdPlist, buildWindowsStartupVbs, isMacTccProtectedDir } from '../scripts/autostart.mjs';
 
 test('BNDS profile classifies AP / PreAP / DD / CNCC / PE accurately', () => {
   const chem = BNDS_AP_NEWUI_PROFILE.classifyCourse('AP AP Chemistry 10 - AP00CHE01 (Grade 10)');
@@ -1349,4 +1351,277 @@ test('homeRecentHours setting defaults to 24, persists, clamps 1..720 & Home tab
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('v0.6.1 StoreCore & dispatchApiRequest: inbox, health, profile validation & backup import', () => {
+  let saves = 0;
+  const core = new StoreCore({ onSave: () => { saves += 1; } });
+
+  const syncRes = dispatchApiRequest(core, {
+    method: 'POST',
+    pathname: '/api/sync',
+    body: {
+      schoolOrigin: 'https://demo.managebac.cn',
+      courses: [
+        { id: 'c1', name: 'AP Chemistry 10', track: 'ap', includeInGpa: true, overallPercent: 96, categories: [] },
+      ],
+      tasks: [
+        { id: 't1', courseId: 'c1', title: 'Lab Safety Quiz', status: 'upcoming', dueDate: '2026-12-28T10:00:00Z' },
+      ],
+      messages: [
+        {
+          url: '/student/notifications/901',
+          title: 'Schedule update',
+          detail: 'Room moved for next lab.',
+          unread: true,
+        },
+      ],
+      syncReport: { mode: 'fetch', totalCourses: 1, totalTasks: 1 },
+    },
+    version: '0.6.1',
+  });
+  assert.equal(syncRes.status, 200);
+  assert.equal(syncRes.eventReason, 'sync');
+  assert.ok(saves >= 1);
+
+  const healthRes = dispatchApiRequest(core, { method: 'GET', pathname: '/api/health', version: '0.6.1' });
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthRes.data.version, '0.6.1');
+  assert.equal(typeof healthRes.data.unreadCount, 'number');
+  assert.equal(healthRes.data.unreadCount, 1);
+  assert.equal(typeof healthRes.data.unweightedGpa, 'number');
+  assert.equal(typeof healthRes.data.weightedGpa, 'number');
+
+  // PATCH /api/inbox validation & persistence
+  const badInbox = dispatchApiRequest(core, { method: 'PATCH', pathname: '/api/inbox', body: { ids: [], read: true } });
+  assert.equal(badInbox.status, 400);
+  assert.equal(badInbox.data.error, 'invalid_inbox_update');
+
+  const msgId = core.getState().dataset.messages[0].id;
+  const okInbox = dispatchApiRequest(core, {
+    method: 'PATCH',
+    pathname: '/api/inbox',
+    body: { ids: [msgId], read: true, starred: true },
+  });
+  assert.equal(okInbox.status, 200);
+  assert.equal(okInbox.eventReason, 'inbox');
+  assert.equal(core.getState().dataset.messages[0].read, true);
+  assert.equal(core.getState().dataset.messages[0].starred, true);
+  assert.equal(dispatchApiRequest(core, { method: 'GET', pathname: '/api/health' }).data.unreadCount, 0);
+
+  // Invalid profile returns 400
+  const badProfile = dispatchApiRequest(core, {
+    method: 'PATCH',
+    pathname: '/api/settings',
+    body: { profileId: 'does-not-exist' },
+  });
+  assert.equal(badProfile.status, 400);
+  assert.equal(badProfile.data.error, 'invalid_profile');
+
+  const patchRes = dispatchApiRequest(core, {
+    method: 'PATCH',
+    pathname: '/api/settings',
+    body: { homeRecentHours: 72 },
+  });
+  assert.equal(patchRes.status, 200);
+  assert.equal(patchRes.data.settings.homeRecentHours, 72);
+
+  const backupRes = dispatchApiRequest(core, { method: 'GET', pathname: '/api/backup.json' });
+  assert.equal(backupRes.status, 200);
+  assert.equal(backupRes.data.app, 'ManageBac+');
+  assert.equal(backupRes.data.db.dataset.courses.length, 1);
+
+  // Import wrapped backup into a brand-new StoreCore
+  const restoredWrapped = new StoreCore();
+  const imp1 = dispatchApiRequest(restoredWrapped, {
+    method: 'POST',
+    pathname: '/api/backup/import',
+    body: backupRes.data,
+  });
+  assert.equal(imp1.status, 200);
+  assert.equal(imp1.data.ok, true);
+  assert.equal(imp1.data.courseCount, 1);
+  assert.equal(imp1.data.taskCount, 1);
+  assert.equal(restoredWrapped.getState().settings.homeRecentHours, 72);
+  assert.equal(restoredWrapped.getState().dataset.messages[0].starred, true);
+
+  // Import raw db.json shape directly
+  const restoredRaw = new StoreCore();
+  const imp2 = dispatchApiRequest(restoredRaw, {
+    method: 'POST',
+    pathname: '/api/backup/import',
+    body: backupRes.data.db,
+  });
+  assert.equal(imp2.status, 200);
+  assert.equal(imp2.data.ok, true);
+  assert.equal(restoredRaw.getState().dataset.tasks[0].title, 'Lab Safety Quiz');
+
+  // Reject invalid backup payload
+  const impBad = dispatchApiRequest(restoredRaw, {
+    method: 'POST',
+    pathname: '/api/backup/import',
+    body: { foo: 'bar' },
+  });
+  assert.equal(impBad.status, 400);
+  assert.equal(impBad.data.ok, false);
+});
+
+test('v0.6.1 extension background.js: PUSH_SYNC badge, WORKBENCH_API inbox & OPEN_WORKBENCH offline', async () => {
+  const bgSrc = fs.readFileSync(path.resolve('extension/background.js'), 'utf8');
+  const storageData = {};
+  const badgeUpdates = [];
+  const createdTabs = [];
+  let onMsgListener = null;
+
+  const chrome = {
+    runtime: {
+      onMessage: { addListener: (fn) => { onMsgListener = fn; } },
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      getURL: (p) => `chrome-extension://test-id/${p}`,
+    },
+    notifications: {
+      onClicked: { addListener: () => {} },
+      create: () => {},
+    },
+    action: {
+      setBadgeText: async (info) => { badgeUpdates.push(info.text); },
+      setBadgeBackgroundColor: async () => {},
+    },
+    alarms: {
+      get: async () => null,
+      create: async () => {},
+      clear: async () => {},
+      onAlarm: { addListener: () => {} },
+    },
+    tabs: {
+      query: async () => [],
+      create: async (opts) => {
+        const tab = { id: createdTabs.length + 1, ...opts };
+        createdTabs.push(tab);
+        return tab;
+      },
+      update: async (id, opts) => ({ id, ...opts }),
+    },
+    storage: {
+      local: {
+        get: async (keys) => {
+          if (Array.isArray(keys)) {
+            const out = {};
+            for (const k of keys) if (k in storageData) out[k] = storageData[k];
+            return out;
+          }
+          return { ...storageData };
+        },
+        set: async (patch) => {
+          Object.assign(storageData, patch);
+        },
+      },
+    },
+  };
+
+  const api = {};
+  vm.runInNewContext(`${bgSrc}\napi.trigger = triggerActiveSync;`, {
+    chrome,
+    api,
+    URL,
+    Date,
+    Math,
+    JSON,
+    Promise,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    RegExp,
+    Error,
+    console,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    fetch: async () => { throw new Error('ECONNREFUSED'); },
+  });
+
+  assert.equal(typeof api.trigger, 'function');
+  assert.equal(typeof onMsgListener, 'function');
+
+  const sendMsg = (msg) => new Promise((resolve) => onMsgListener(msg, {}, resolve));
+
+  const syncOut = await sendMsg({
+    type: 'PUSH_SYNC',
+    silent: true,
+    payload: {
+      schoolOrigin: 'https://demo.managebac.com',
+      courses: [{ id: 'c1', name: 'AP Physics I', track: 'ap', includeInGpa: true, overallPercent: 94 }],
+      tasks: [{ id: 't1', courseId: 'c1', title: 'Kinematics Lab', status: 'upcoming', dueDate: '2026-12-29T10:00:00Z' }],
+      messages: [{ url: '/student/messages/42', title: 'Lab reminder', detail: 'Bring safety goggles.', unread: true }],
+      syncReport: { mode: 'fetch', totalCourses: 1, totalTasks: 1 },
+    },
+  });
+  assert.equal(syncOut.ok, true);
+  assert.equal(syncOut.storageMode, 'extension');
+  assert.equal(syncOut.serverOnline, false);
+  assert.equal(syncOut.unreadCount, 1);
+  assert.equal(badgeUpdates.at(-1), '1');
+  assert.ok(storageData.mbp_db_v1);
+  assert.ok(storageData.mbp_db_rev);
+  assert.equal('mbp_last_payload' in storageData, false);
+
+  const stateOut = await sendMsg({ type: 'WORKBENCH_API', method: 'GET', pathname: '/api/state' });
+  assert.equal(stateOut.ok, true);
+  assert.equal(stateOut.data.dataset.courses.length, 1);
+  assert.equal(stateOut.data.dataset.courses[0].name, 'AP Physics I');
+  assert.equal(stateOut.data.dataset.tasks.length, 1);
+
+  const msgId = stateOut.data.dataset.messages[0].id;
+  const readOut = await sendMsg({
+    type: 'WORKBENCH_API',
+    method: 'PATCH',
+    pathname: '/api/inbox',
+    body: { ids: [msgId], read: true, starred: true },
+  });
+  assert.equal(readOut.ok, true);
+  assert.equal(readOut.status, 200);
+  assert.equal(readOut.eventReason, 'inbox');
+
+  const popupOut = await sendMsg({ type: 'GET_POPUP_STATE' });
+  assert.equal(popupOut.ok, true);
+  assert.equal(popupOut.health.unreadCount, 0);
+  assert.equal(badgeUpdates.at(-1), '');
+
+  const openOut = await sendMsg({ type: 'OPEN_WORKBENCH', hash: '#messages' });
+  assert.equal(openOut.ok, true);
+  assert.equal(createdTabs.at(-1).url, 'chrome-extension://test-id/workbench/index.html#messages');
+});
+
+test('v0.6.1 autostart helpers: launchd default logDir, TCC check & Windows VBS', () => {
+  const plist = buildLaunchdPlist({
+    nodeBin: '/usr/local/bin/node',
+    rootDir: '/Users/demo/managebac-plus',
+    host: '127.0.0.1',
+    port: 4321,
+  });
+  assert.ok(plist.includes('<plist version="1.0">'));
+  assert.ok(plist.includes('com.managebacplus.server'));
+  assert.ok(plist.includes('/usr/local/bin/node'));
+  assert.ok(plist.includes('<key>RunAtLoad</key>'));
+  assert.ok(plist.includes('<key>KeepAlive</key>'));
+  assert.ok(plist.includes('Library/Logs/managebac-plus'));
+  assert.ok(plist.includes('127.0.0.1'));
+  assert.ok(plist.includes('4321'));
+
+  assert.equal(isMacTccProtectedDir('/Users/demo/Desktop/managebac-plus', '/Users/demo'), true);
+  assert.equal(isMacTccProtectedDir('/Users/demo/Documents/mb', '/Users/demo'), true);
+  assert.equal(isMacTccProtectedDir('/Users/demo/Downloads/mb', '/Users/demo'), true);
+  assert.equal(isMacTccProtectedDir('/Users/demo/Projects/managebac-plus', '/Users/demo'), false);
+
+  const vbs = buildWindowsStartupVbs({
+    nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
+    rootDir: 'C:\\Users\\demo\\managebac-plus',
+  });
+  assert.ok(vbs.includes('WScript.Shell'));
+  assert.ok(vbs.includes('node.exe'));
+  assert.ok(vbs.includes('start.mjs'));
 });

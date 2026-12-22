@@ -2175,7 +2175,7 @@ async function syncFullAccount({ silent = false, allowBgSweep = true } = {}) {
     const finalPayload = buildPayload(finalMode);
     finalRes = await sendBg({ type: 'PUSH_SYNC', payload: finalPayload, silent: Boolean(silent) });
     const { coursesWithCategories, coursesWithOverall } = finalPayload.syncReport;
-    updatePillState(finalRes.ok ? `已同步 ${courses.length} 科 · ${coursesWithOverall} 科有总评` : '未连接工作台，请检查本地服务', true);
+    updatePillState(finalRes.ok ? `已同步 ${courses.length} 科 · ${coursesWithOverall} 科有总评` : '同步失败，请刷新页面重试', true);
     return {
       ...finalRes,
       courseCount: courses.length,
@@ -2305,9 +2305,9 @@ function toggleMenu() {
   const menu = document.createElement('div');
   menu.id = MENU_ID;
   menu.innerHTML = `
-    <div class="mbp2-head">ManageBac+ Collector v0.6.0</div>
+    <div class="mbp2-head">ManageBac+ Collector v0.6.1</div>
     <button type="button" data-act="sync">同步全部课程到网页</button>
-    <button type="button" data-act="open">打开 Web 工作台</button>
+    <button type="button" data-act="open">打开工作台</button>
     <button type="button" data-act="inbox">打开消息中心</button>
     <button type="button" data-act="gpa">配置 GPA 规则</button>
     <button type="button" data-act="dark">切换网页深色模式</button>
@@ -2322,16 +2322,19 @@ function toggleMenu() {
     if (act === 'sync') {
       menu.remove();
       const result = await sendBg({ type: 'TRIGGER_SYNC' });
-      if (!result.ok) updatePillState(result.hint || '同步失败，请检查工作台连接', true);
+      if (!result.ok) updatePillState(result.hint || '同步失败，请刷新页面后重试', true);
     } else if (act === 'open') {
-      window.open(WEB_APP_URL, '_blank', 'noopener');
       menu.remove();
+      const r = await sendBg({ type: 'OPEN_WORKBENCH', hash: '' });
+      if (!r?.ok) window.open(WEB_APP_URL, '_blank', 'noopener');
     } else if (act === 'inbox') {
-      window.open(`${WEB_APP_URL}/#messages`, '_blank', 'noopener');
       menu.remove();
+      const r = await sendBg({ type: 'OPEN_WORKBENCH', hash: '#messages' });
+      if (!r?.ok) window.open(`${WEB_APP_URL}/#messages`, '_blank', 'noopener');
     } else if (act === 'gpa') {
-      window.open(`${WEB_APP_URL}/#gpa-rules`, '_blank', 'noopener');
       menu.remove();
+      const r = await sendBg({ type: 'OPEN_WORKBENCH', hash: '#gpa-rules' });
+      if (!r?.ok) window.open(`${WEB_APP_URL}/#gpa-rules`, '_blank', 'noopener');
     } else if (act === 'dark') {
       document.documentElement.classList.toggle('mbp2-dark');
       menu.remove();

@@ -1,4 +1,4 @@
-/* ManageBac+ v0.5.0 — Vibrant Prism Daylight & Aurora Dark */
+/* ManageBac+ v0.6.1 — Vibrant Prism Daylight & Aurora Dark */
 
 :root {
   --bg: #f5f7ff;
@@ -2540,6 +2540,53 @@ table.tbl tr.clickable:hover { background: var(--surface-subtle); }
   .course-page .sim-metrics { grid-template-columns: 1fr; }
   .course-page .sim-tile { grid-column: auto !important; }
 }
+/* Runtime Mode Pill & Data Management Actions (v0.6.1) */
+.runtime-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 680;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.runtime-mode-pill.ext {
+  background: var(--positive-soft);
+  color: var(--positive);
+  border-color: rgba(16, 185, 129, 0.34);
+}
+.runtime-mode-pill.http {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: rgba(14, 165, 233, 0.34);
+}
+:root[data-theme="dark"] .runtime-mode-pill.ext {
+  border-color: rgba(52, 211, 153, 0.38);
+}
+:root[data-theme="dark"] .runtime-mode-pill.http {
+  border-color: rgba(56, 189, 248, 0.38);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] .runtime-mode-pill.ext {
+    border-color: rgba(52, 211, 153, 0.38);
+  }
+  :root[data-theme="system"] .runtime-mode-pill.http {
+    border-color: rgba(56, 189, 248, 0.38);
+  }
+}
+.data-mgmt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.data-mgmt-actions .btn {
+  white-space: nowrap;
+}
+
 /* ==================== Responsive ==================== */
 @media (max-width: 1220px) {
   .hero-gpa { grid-template-columns: auto minmax(0, 1fr); }

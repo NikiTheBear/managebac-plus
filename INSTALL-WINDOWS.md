@@ -1,145 +1,72 @@
-# ManageBac+ v0.6.0 — Windows 安装与使用说明
+# ManageBac+ v0.6.1 — Windows 安装与使用说明
 
-> 适用于 **Windows 10/11** 上的 **Chrome 或 Edge**。  
-> 支持 **AP / A-Level / IB DP** 课程模板；当前仅完成 **BNDS 新界面** 实测，其他 ManageBac 学校请按学校规则核对。  
-> 当前不提供 Safari、Firefox 版本。
+> 适用于 **Windows 10/11** 上的 **Chrome 或 Edge** 浏览器（暂不支持 Safari、Firefox）。  
+> 支持 **AP / A-Level / IB DP** 课程模板，适配 `*.managebac.cn` 与 `*.managebac.com`（优先适配 BNDS 新界面）。
 
-## 1. 准备工作
+---
 
-1. 安装 **Node.js 20 或更高版本**  
-   从 [https://nodejs.org/](https://nodejs.org/) 下载并安装 LTS 版本，安装时保持默认选项。
-2. 准备 **Chrome 或 Edge** 浏览器，用来登录 ManageBac 和加载扩展。
+## 方式一（推荐）：零服务器纯扩展版
 
-> 本压缩包是完整包，已经包含本地 Web 工作台。  
-> 只安装 `extension` 文件夹是不够的：必须同时运行本地服务，`http://127.0.0.1:4321` 才能打开。
+**完全无需安装 Node.js**，也不用保持命令行窗口打开：
 
-## 2. 解压
+1. 下载 **`managebac-plus-extension-0.6.1.zip`** 并解压到一个固定文件夹（例如 `D:\ManageBacPlus-Extension`），确认目录根层直接有 `manifest.json`。
+2. 打开 `chrome://extensions` 或 `edge://extensions`，开启右上角 **开发者模式**。
+3. 点击 **加载已解压的扩展程序**，选择包含 `manifest.json` 的文件夹。
+4. 打开并登录学校 ManageBac 学生工作区（例如 `https://bnds.managebac.cn` 或 `*.managebac.com`）。
+5. 点击浏览器右上角 **ManageBac+ Collector** → **同步全部课程和课表**，然后打开 **工作台**、**消息中心** 或 **课程体系与规则**。
+6. 所有数据保存在本机浏览器 `chrome.storage.local` 中，可在工作台导出/导入 JSON 备份。
 
-1. 将 `managebac-plus-0.6.0-windows.zip` 解压到一个固定文件夹，例如：
-   ```text
-   D:\ManageBacPlus
-   ```
-2. 不要在压缩包预览窗口里直接运行文件。
-3. 解压后的目录应包含：
+---
 
-```text
-managebac-plus-0.6.0-windows/
-├─ INSTALL.md              ← 本说明
-├─ README.md
-├─ package.json
-├─ start-windows.bat       ← Windows 启动脚本
-├─ extension/              ← Chrome/Edge 扩展
-├─ server/                 ← 本地服务
-├─ web/                    ← 网页工作台
-├─ shared/                 ← 共享计算模块
-├─ profiles/               ← 学校适配配置
-├─ scripts/                ← 启动脚本
-└─ tests/                  ← 自动化测试
-```
+## 方式二（可选）：完整包 / 本地服务器版
 
-## 3. 启动本地工作台
+需要本地 `data/db.json` 文件存储、SSE 实时推送或开机自启动时，可使用完整包。
+
+### 1. 准备环境与解压
+
+1. 安装 **Node.js 20 或更高版本**（[https://nodejs.org/](https://nodejs.org/) LTS 版本）。
+2. 将 **`managebac-plus-0.6.1.zip`** 解压到固定文件夹，例如 `D:\ManageBacPlus`。
+
+### 2. 启动可选本地服务
 
 1. 双击 `start-windows.bat`。
-2. 保持出现的黑色命令行窗口打开；关闭窗口后本地工作台会停止。
-3. 窗口中出现以下地址后，说明服务已启动：
-   ```text
-   Web App:   http://127.0.0.1:4321
-   ```
+2. 若 Windows 弹出安全提示，确认来源可信后选择“更多信息” → “仍要运行”。
+3. 保持黑色命令行窗口打开，浏览器访问 `http://127.0.0.1:4321/api/health` 返回含 `"version":"0.6.1"` 的 JSON 表示服务正常。
+4. 也可在解压目录终端执行 `npm start`。
 
-如果提示找不到 Node.js，请先完成第 1 步，安装后重新双击脚本。  
-如果 Windows 弹出安全提示，请在确认文件来源可信后选择“更多信息” → “仍要运行”，或右键以管理员身份运行。
+### 3. 安装扩展与双模式使用
 
-可以在浏览器打开下面地址确认服务状态：
+1. 在 `chrome://extensions` 或 `edge://extensions` 开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择解压目录中的 **`extension/`** 子文件夹。
+2. 本地服务运行时，弹窗状态会显示 **扩展 + 本地服务**，底部出现 `本地服务 4321 ↗`。
+3. 每次同步都会优先写入浏览器 `chrome.storage.local`，并静默镜像至本地服务 `data/db.json`。关闭命令行窗口后，纯扩展工作台仍可正常使用。
 
-```text
-http://127.0.0.1:4321/api/health
+### 4. 可选：开机自启动
+
+在解压目录打开终端执行：
+
+```powershell
+npm run autostart:install    # 配置开机自启动
+npm run autostart:status     # 查看运行状态
+npm run autostart:uninstall  # 取消开机自启动
 ```
 
-能返回 JSON（包含 `"version":"0.6.0"`）说明服务正常。
+---
 
-## 4. 安装浏览器扩展
+## 选择课程体系（AP / A-Level / IB DP）
 
-1. 打开扩展管理页：
-   - Chrome：`chrome://extensions`
-   - Edge：`edge://extensions`
-2. 打开右上角的 **开发者模式**。
-3. 点击 **加载已解压的扩展程序**。
-4. 选择解压目录中的 `extension` 文件夹；不要选择整个压缩包或整个项目目录。
-5. 加载成功后，浏览器工具栏会出现 **ManageBac+ Collector** 图标。
-6. 如果之前加载过旧版扩展，请在扩展卡片上点击 **重新加载**。
+1. 打开 **课程体系与规则**（`#gpa-rules`）。
+2. 选择 `BNDS AP`、`A-Level` 或 `IB DP`。
+3. 核对分界线、绩点、排除项和逐科设置后保存。
 
-## 5. 第一次同步
+## 更新与卸载
 
-1. 打开你所在学校的 ManageBac 学生工作区并登录（例如 `https://bnds.managebac.cn`；国际版可能使用 `*.managebac.com`）。
-2. 进入学生工作区或任意课程页面，等待页面加载完成。
-3. 点击浏览器右上角的 ManageBac+ 图标。
-4. 点击 **同步全部课程和课表**。
-5. 打开 `http://127.0.0.1:4321` 查看工作台。
+- **更新纯扩展版**：先导出 JSON 备份；覆盖更新后在扩展管理页点击 **重新加载** 并刷新 ManageBac 页面。
+- **更新完整包**：先关闭命令行窗口（若启用了自启动请先 `npm run autostart:uninstall`），覆盖时**保留 `data/` 文件夹**，再重新加载 `extension/` 并重启服务。
+- **卸载**：移除扩展；若安装了自启动，先执行 `npm run autostart:uninstall`，再删除目录（如需保留历史请先备份 JSON 或 `data/`）。
 
-如果扩展弹窗显示“网页未启动”，说明本地服务没有运行，请回到第 3 步。
+## 常见问题
 
-### 选择课程体系（AP / A-Level / IB DP）
-
-1. 打开侧栏 **课程体系与规则**。
-2. 在 **课程体系与换算模板** 中选择 `BNDS AP`、`A-Level` 或 `IB DP`。
-3. 核对分界线和绩点后，点击 **保存并完成配置**（或 **保存并返回**）。
-4. 已有课程会按课程名和编号重新识别；逐科设置会保留。
-
-## 6. 日常使用
-
-- 每次使用前先双击 `start-windows.bat`，并保持命令行窗口打开。
-- 首页会显示总 GPA、各科 GPA 柱状图、最近时间窗口的消息与 DDL 动态，以及常用快捷入口。
-- 扩展会按设置的周期自动同步；也可以在弹窗里手动点击同步。
-- 本地数据保存在解压目录的 `data/db.json` 中。
-- 数据只保存在本机，本地服务只监听 `127.0.0.1:4321`，不会上传到云端。
-- 不要在加载扩展后移动或删除 `extension` 文件夹；移动后需要在扩展管理页重新加载。
-- 不要把 `data/` 文件夹发给别人，其中可能包含你的成绩、任务和消息摘要。
-
-## 7. 更新版本
-
-1. 先关闭正在运行的本地工作台窗口。
-2. 将新版本 ZIP 解压并覆盖到原来的文件夹。
-3. **保留原来的 `data/` 文件夹**，否则会丢失本地成绩、任务和设置。
-4. 在 `chrome://extensions` 或 `edge://extensions` 中点击 ManageBac+ 扩展卡片上的 **重新加载**。
-5. 重新双击 `start-windows.bat` 启动本地服务，并刷新 `http://127.0.0.1:4321`。
-
-## 8. 常见问题
-
-### 浏览器显示“无法访问此网站” / `ERR_CONNECTION_REFUSED`
-
-说明这台 Windows 电脑上的本地服务没有运行：
-
-1. 确认已经双击 `start-windows.bat`，并且黑色窗口仍然打开。
-2. 确认访问的是 `http://127.0.0.1:4321/api/health`，能返回 JSON 才算启动成功。
-3. 如果窗口提示端口 `4321` 被占用，通常是旧版 ManageBac+ 服务还在运行，请关闭旧窗口后再启动。
-4. 如果提示找不到 `node`，请安装 Node.js 20+ 后重新打开脚本。
-
-### 扩展显示“网页未启动”
-
-本地工作台服务没有运行。先启动 `start-windows.bat`，再刷新扩展弹窗。
-
-### 命令行窗口提示 `node` 不是内部或外部命令
-
-Node.js 没有安装，或者安装后没有重新打开脚本。请安装 Node.js 20+，然后重新双击 `start-windows.bat`。
-
-### 加载扩展后没有图标
-
-确认在扩展管理页开启了开发者模式，并重新加载了 `extension` 文件夹。  
-如果仍然没有图标，可以打开扩展管理页的“详情”查看是否有错误信息。
-
-### 别人电脑上的 `127.0.0.1:4321` 打不开
-
-`127.0.0.1` 指向每台电脑自己的 localhost。  
-每个人都需要在自己的电脑上解压完整包、安装 Node.js、运行 `start-windows.bat`，不能只安装扩展浏览器插件。
-
-### 同步不到某门课或某条消息
-
-当前版本只验证了 BNDS 新界面。请先刷新 ManageBac 页面并重新同步；  
-如果问题持续，请检查扩展弹窗中的同步提醒和工作台内的诊断信息。
-
-## 9. 卸载
-
-1. 在扩展管理页移除 ManageBac+ Collector。
-2. 关闭本地工作台窗口。
-3. 如果不再需要本地数据，可以删除整个解压目录。  
-   如果以后还要保留成绩历史，请先备份 `data/` 文件夹。
+- **命令行提示找不到 `node` 或版本过低**：请安装 Node.js 20+ 后重新双击 `start-windows.bat`，或直接使用方式一的零服务器纯扩展版。
+- **端口 `4321` 被占用**：关闭旧版 ManageBac+ 服务窗口后再启动。
+- **加载扩展后没有图标**：确认选择了包含 `manifest.json` 的目录并已开启开发者模式，在扩展“详情”查看是否有报错。
+- **同步不到某门课或某条消息**：请先刷新 ManageBac 页面并重试同步，可在工作台查看诊断信息。

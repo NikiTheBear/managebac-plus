@@ -1,5 +1,4 @@
 const WEB_URL = 'http://127.0.0.1:4321';
-const OFFLINE_HINT = '本地工作台未启动。请先使用完整包：安装 Node.js 20+，Windows 运行 start-windows.bat，macOS 在终端执行 sh start-macos.command；启动后再打开此弹窗。';
 
 function send(msg) {
   return new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false })));
@@ -9,15 +8,6 @@ function showMsg(text) {
   const el = document.getElementById('msg');
   el.textContent = text;
   el.classList.remove('hidden');
-}
-
-async function openWorkbench(path) {
-  const res = await send({ type: 'GET_POPUP_STATE' });
-  if (!res?.health?.online) {
-    showMsg(OFFLINE_HINT);
-    return;
-  }
-  chrome.tabs.create({ url: `${WEB_URL}${path}` });
 }
 
 function formatSyncTime(iso) {
@@ -38,14 +28,37 @@ function modeLabel(mode) {
   return '';
 }
 
+function renderFooter(serverOnline) {
+  const modeEl = document.getElementById('foot-mode');
+  const serverEl = document.getElementById('foot-server');
+  if (modeEl) modeEl.textContent = '数据存于本机浏览器 · 无需本地服务器';
+  if (!serverEl) return;
+  serverEl.textContent = '';
+  if (!serverOnline) return;
+  serverEl.appendChild(document.createTextNode(' · '));
+  const link = document.createElement('a');
+  link.id = 'link-local-server';
+  link.href = '#';
+  link.textContent = '本地服务 4321 ↗';
+  link.style.cssText = 'color:#0f766e;text-decoration:none;font-weight:600;';
+  link.addEventListener('click', (e) => {
+    e.preventDefault();
+    chrome.tabs.create({ url: WEB_URL });
+    window.close();
+  });
+  serverEl.appendChild(link);
+}
+
 async function refresh() {
   const res = await send({ type: 'GET_POPUP_STATE' });
   const pill = document.getElementById('status-pill');
-  const online = Boolean(res?.health?.online);
+  const serverOnline = Boolean(res?.health?.serverOnline || res?.serverHealth?.online);
+  pill.textContent = serverOnline ? '扩展 + 本地服务' : '零服务器 · 就绪';
+  pill.className = 'pill online';
+  renderFooter(serverOnline);
+
   const unread = res?.health?.unreadCount;
   document.getElementById('btn-inbox').textContent = unread ? `消息中心 · ${unread} 条未读` : '消息中心';
-  pill.textContent = online ? '网页已连接' : '网页未启动';
-  pill.className = `pill ${online ? 'online' : 'offline'}`;
 
   const last = res?.local?.mbp_last_result || {};
   const report = res?.health?.lastSyncReport || res?.local?.mbp_last_sync_report || last.lastSyncReport || null;
@@ -59,7 +72,9 @@ async function refresh() {
   if (statsRow) statsRow.style.gridTemplateColumns = isNone ? 'repeat(2, 1fr)' : 'repeat(3, 1fr)';
   if (uLbl) uLbl.textContent = isNone ? '当前 GPA' : '未加权 GPA';
 
-  const grades = online && 'unweightedGpa' in res.health ? res.health : last;
+  const grades = res?.health && ('unweightedGpa' in res.health || 'weightedGpa' in res.health)
+    ? res.health
+    : last;
   document.getElementById('gpa-w').textContent = grades.weightedGpa != null ? Number(grades.weightedGpa).toFixed(2) : '—';
   document.getElementById('gpa-u').textContent = grades.unweightedGpa != null ? Number(grades.unweightedGpa).toFixed(2) : '—';
   document.getElementById('course-cnt').textContent = String(totalCourses);
@@ -67,8 +82,8 @@ async function refresh() {
   const metaEl = document.getElementById('sync-meta');
   if (report) {
     const courses = report.perCourse || report.courses || [];
-    const overall = report.coursesWithOverall ?? courses.filter(c => c.overallPercent != null || c.overallLetter).length;
-    const catCnt = report.coursesWithCategories ?? courses.filter(c => c.categoryCount > 0).length;
+    const overall = report.coursesWithOverall ?? courses.filter((c) => c.overallPercent != null || c.overallLetter).length;
+    const catCnt = report.coursesWithCategories ?? courses.filter((c) => c.categoryCount > 0).length;
     const totCnt = report.totalCourses ?? report.courseCount ?? totalCourses;
     const taskCnt = report.totalTasks ?? report.taskCount ?? last.taskCount ?? 0;
     const parts = [`${overall}/${totCnt} 科有总评`];
@@ -99,10 +114,6 @@ async function refresh() {
       else sel.value = '60';
     }
   }
-
-  if (!online) {
-    showMsg(OFFLINE_HINT);
-  }
 }
 
 document.getElementById('auto-sync-enabled')?.addEventListener('change', async (e) => {
@@ -126,8 +137,7 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
     const result = await send({ type: 'TRIGGER_SYNC' });
     await refresh();
     if (!result.ok) {
-      showMsg(result.hint || (result.reason === 'server_offline'
-        ? OFFLINE_HINT : '同步未完成，请刷新 ManageBac 页面后重试。'));
+      showMsg(result.hint || '同步未完成，请刷新 ManageBac 页面后重试。');
       return;
     }
     const warnings = result.syncReport?.warnings || [];
@@ -139,16 +149,19 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
   }
 });
 
-document.getElementById('btn-open').addEventListener('click', () => {
-  openWorkbench('');
+document.getElementById('btn-open').addEventListener('click', async () => {
+  await send({ type: 'OPEN_WORKBENCH', hash: '' });
+  window.close();
 });
 
-document.getElementById('btn-inbox').addEventListener('click', () => {
-  openWorkbench('/#messages');
+document.getElementById('btn-inbox').addEventListener('click', async () => {
+  await send({ type: 'OPEN_WORKBENCH', hash: '#messages' });
+  window.close();
 });
 
-document.getElementById('btn-gpa').addEventListener('click', () => {
-  openWorkbench('/#gpa-rules');
+document.getElementById('btn-gpa').addEventListener('click', async () => {
+  await send({ type: 'OPEN_WORKBENCH', hash: '#gpa-rules' });
+  window.close();
 });
 
 refresh();

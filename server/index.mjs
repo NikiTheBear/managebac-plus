@@ -6,10 +6,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { GPA_RULE_TEMPLATES, PROFILES } from '../profiles/index.js';
-import { exportTasksToIcs } from '../shared/ical.js';
-import { buildInbox } from '../shared/inbox.js';
-import { evaluatePortfolio } from '../shared/grading.js';
+import { dispatchApiRequest } from '../shared/store-core.js';
 import { LocalStore, toLocalDayKey } from './store.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +25,19 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
 };
+
+function readAppVersion() {
+  try {
+    const pkgPath = path.join(rootDir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (typeof pkg?.version === 'string' && pkg.version.trim()) {
+      return pkg.version.trim();
+    }
+  } catch {
+    // ignore and fall back
+  }
+  return '0.6.1';
+}
 
 function isAllowedOrigin(origin = '') {
   if (!origin) return false;
@@ -95,6 +105,7 @@ function serveStaticFile(res, baseDir, relPath) {
 
 export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
   const store = new LocalStore(dataDir);
+  const appVersion = readAppVersion();
   const sseClients = new Set();
 
   const heartbeat = setInterval(() => {
@@ -148,149 +159,39 @@ export function createAppServer({ dataDir = path.join(rootDir, 'data') } = {}) {
         return;
       }
 
-      // === REST API ===
-      if (pathname === '/api/health' && req.method === 'GET') {
-        const st = store.getState();
-        const portfolio = evaluatePortfolio(st.dataset.courses, st.settings);
-        return sendJson(res, 200, {
-          ok: true,
-          app: 'ManageBac+ Local Server',
-          version: '0.6.0',
-          source: st.dataset.source,
-          courseCount: (st.dataset.courses || []).length,
-          taskCount: (st.dataset.tasks || []).length,
-          unreadCount: buildInbox(st).filter(item => !item.read).length,
-          syncedAt: st.dataset.syncedAt,
-          weightingMode: st.settings.gpaRules?.weightingMode || 'none',
-          unweightedGpa: portfolio.unweightedGpa,
-          weightedGpa: portfolio.weightedGpa,
-          lastSyncReport: st.lastSyncReport || null,
+      // === REST API (shared StoreCore dispatcher) ===
+      if (pathname.startsWith('/api/')) {
+        const needsBody = req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH';
+        const limitBytes = pathname === '/api/backup/import' ? 16 * 1024 * 1024 : 4 * 1024 * 1024;
+        const body = needsBody ? await readJsonBody(req, limitBytes) : {};
+        const result = dispatchApiRequest(store, {
+          method: req.method,
+          pathname,
+          body,
+          version: appVersion,
         });
-      }
 
-      if (pathname === '/api/state' && req.method === 'GET') {
-        return sendJson(res, 200, {
-          ...store.getState(),
-          todayDayKey: toLocalDayKey(new Date()),
-          profiles: PROFILES.map(({ classifyCourse, ...rest }) => rest),
-          gpaRuleTemplates: GPA_RULE_TEMPLATES,
-        });
-      }
-
-      if (pathname === '/api/gpa-rules' && req.method === 'GET') {
-        return sendJson(res, 200, {
-          ok: true,
-          gpaRules: store.getGpaRules(),
-          templates: GPA_RULE_TEMPLATES,
-        });
-      }
-
-      if (pathname === '/api/gpa-rules' && req.method === 'PUT') {
-        const body = await readJsonBody(req);
-        const rules = body?.gpaRules && typeof body.gpaRules === 'object' ? body.gpaRules : body;
-        const saved = store.setGpaRules(rules);
-        emitStateUpdated('gpa_rules');
-        return sendJson(res, 200, { ok: true, gpaRules: saved });
-      }
-
-      if (pathname === '/api/sync' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const result = store.ingestSync(body);
-        emitStateUpdated('sync');
-        return sendJson(res, 200, result);
-      }
-
-      if (pathname === '/api/settings' && req.method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const settings = store.updateSettings(body);
-        emitStateUpdated('settings');
-        return sendJson(res, 200, { ok: true, settings });
-      }
-
-      if (pathname === '/api/simulations' && req.method === 'PATCH') {
-        const body = await readJsonBody(req);
-        const simulations = store.updateSimulations(body);
-        emitStateUpdated('simulations');
-        return sendJson(res, 200, { ok: true, simulations });
-      }
-
-      if (pathname === '/api/tasks' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        if (!body.title) return sendJson(res, 400, { ok: false, error: 'missing_title' });
-        const task = store.addCustomTask(body);
-        emitStateUpdated('tasks_add');
-        return sendJson(res, 201, { ok: true, task });
-      }
-
-      const taskDoneMatch = /^\/api\/tasks\/([^/]+)\/done$/.exec(pathname);
-      if (taskDoneMatch && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const localDone = store.toggleTaskDone(decodeURIComponent(taskDoneMatch[1]), body.done);
-        emitStateUpdated('tasks_done');
-        return sendJson(res, 200, { ok: true, localDone });
-      }
-
-      if (pathname === '/api/inbox' && req.method === 'PATCH') {
-        const body = await readJsonBody(req);
-        if (!Array.isArray(body?.ids) || !body.ids.length || !body.ids.every(id => typeof id === 'string')
-          || (typeof body.read !== 'boolean' && typeof body.starred !== 'boolean')) {
-          return sendJson(res, 400, { ok: false, error: 'invalid_inbox_update' });
+        if (pathname === '/api/backup.json' && req.method === 'GET' && result.status === 200) {
+          const dayKey = toLocalDayKey(new Date());
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="managebac-plus-backup-${dayKey}.json"`);
+          res.end(JSON.stringify(result.data, null, 2));
+          return;
         }
-        store.updateInbox(body.ids, body);
-        emitStateUpdated('inbox');
-        return sendJson(res, 200, { ok: true });
-      }
 
-      if (pathname === '/api/events/read' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const events = store.markEventsRead(body.ids || null);
-        emitStateUpdated('events_read');
-        return sendJson(res, 200, { ok: true, events });
-      }
-
-      if (pathname === '/api/sample' && req.method === 'POST') {
-        const state = store.loadSamplePreview();
-        emitStateUpdated('sample');
-        return sendJson(res, 200, { ok: true, state });
-      }
-
-      if (pathname === '/api/timetable/import-ics' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const result = store.importTimetableIcs(body?.icsText);
-        if (!result.ok) {
-          return sendJson(res, 400, result);
+        if (pathname === '/api/export.ics' && req.method === 'GET' && result.status === 200) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+          res.setHeader('Content-Disposition', 'attachment; filename="managebac-deadlines.ics"');
+          res.end(result.data.icsText);
+          return;
         }
-        emitStateUpdated('timetable_import');
-        return sendJson(res, 200, result);
-      }
 
-      if (pathname === '/api/timetable' && req.method === 'PUT') {
-        const body = await readJsonBody(req);
-        const result = store.saveManualTimetable(body);
-        emitStateUpdated('timetable_edit');
-        return sendJson(res, 200, result);
-      }
-
-      if (pathname === '/api/diagnostic' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const diagnostic = store.saveDiagnostic(body);
-        emitStateUpdated('diagnostic');
-        return sendJson(res, 200, { ok: true, diagnostic });
-      }
-
-      if (pathname === '/api/reset' && req.method === 'POST') {
-        const state = store.resetAll();
-        emitStateUpdated('reset');
-        return sendJson(res, 200, { ok: true, state });
-      }
-
-      if (pathname === '/api/export.ics' && req.method === 'GET') {
-        const ics = exportTasksToIcs(store.getState().dataset.tasks || [], 'ManageBac+ Deadlines');
-        res.statusCode = 200;
-        res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
-        res.setHeader('Content-Disposition', 'attachment; filename="managebac-deadlines.ics"');
-        res.end(ics);
-        return;
+        if (result.eventReason) {
+          emitStateUpdated(result.eventReason);
+        }
+        return sendJson(res, result.status, result.data);
       }
 
       // === Static Assets (web/, shared/, profiles/) ===
