@@ -33,10 +33,10 @@ export function createSamplePreviewDataset() {
         categories: [
           { id: 'labs', name: 'Labs or Assessments (Majors)', weight: 20, average: 96.0, letter: 'A+' },
           { id: 'tests', name: 'Tests (Majors)', weight: 30, average: 91.0, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 20, average: null, letter: '' },
-          { id: 'hw', name: 'Homework & Classwork', weight: 20, average: 96.5, letter: 'A+' },
-          { id: 'quiz', name: 'Quizzes', weight: 5, average: null, letter: '' },
-          { id: 'part', name: 'Participation', weight: 5, average: null, letter: '' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 20, average: null, letter: '' },
+          { id: 'hw', name: 'Homework & Classwork (Minors)', weight: 20, average: 96.5, letter: 'A+' },
+          { id: 'quiz', name: 'Quizzes (Minors)', weight: 5, average: null, letter: '' },
+          { id: 'part', name: 'Participation (Minors)', weight: 5, average: null, letter: '' },
         ],
       },
       {
@@ -50,10 +50,10 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A',
         overallPercent: 92.4,
         categories: [
-          { id: 'labs', name: 'Labs', weight: 20, average: 95.0, letter: 'A+' },
-          { id: 'tests', name: 'Unit Tests', weight: 40, average: 90.5, letter: 'A' },
-          { id: 'hw', name: 'Homework & Classwork', weight: 20, average: 93.6, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 20, average: null, letter: '' },
+          { id: 'labs', name: 'Labs (Majors)', weight: 20, average: 95.0, letter: 'A+' },
+          { id: 'tests', name: 'Unit Tests (Majors)', weight: 40, average: 90.5, letter: 'A' },
+          { id: 'hw', name: 'Homework & Classwork (Minors)', weight: 20, average: 93.6, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 20, average: null, letter: '' },
         ],
       },
       {
@@ -67,9 +67,9 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A+',
         overallPercent: 96.8,
         categories: [
-          { id: 'labs', name: 'Coding Labs', weight: 30, average: 98.0, letter: 'A+' },
-          { id: 'tests', name: 'Assessments', weight: 45, average: 96.0, letter: 'A+' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'labs', name: 'Coding Labs (Majors)', weight: 30, average: 98.0, letter: 'A+' },
+          { id: 'tests', name: 'Assessments (Majors)', weight: 45, average: 96.0, letter: 'A+' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -84,8 +84,8 @@ export function createSamplePreviewDataset() {
         overallPercent: 94.1,
         categories: [
           { id: 'tests', name: 'Major Tests', weight: 50, average: 93.4, letter: 'A' },
-          { id: 'hw', name: 'Practice & Quizzes', weight: 25, average: 95.5, letter: 'A+' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'hw', name: 'Practice & Quizzes (Minors)', weight: 25, average: 95.5, letter: 'A+' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -99,9 +99,9 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A-',
         overallPercent: 89.2,
         categories: [
-          { id: 'essays', name: 'Essays & Projects', weight: 50, average: 88.5, letter: 'A-' },
-          { id: 'class', name: 'Reading & Classwork', weight: 30, average: 90.4, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 20, average: null, letter: '' },
+          { id: 'essays', name: 'Essays & Projects (Majors)', weight: 50, average: 88.5, letter: 'A-' },
+          { id: 'class', name: 'Reading & Classwork (Minors)', weight: 30, average: 90.4, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 20, average: null, letter: '' },
         ],
       },
       {
@@ -115,8 +115,8 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A+',
         overallPercent: 96.0,
         categories: [
-          { id: 'studio', name: 'Studio Portfolio', weight: 70, average: 96.0, letter: 'A+' },
-          { id: 'crit', name: 'Critique & Reflection', weight: 30, average: 96.0, letter: 'A+' },
+          { id: 'studio', name: 'Studio Portfolio (Majors)', weight: 70, average: 96.0, letter: 'A+' },
+          { id: 'crit', name: 'Critique & Reflection (Minors)', weight: 30, average: 96.0, letter: 'A+' },
         ],
       },
       {
@@ -130,9 +130,9 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A',
         overallPercent: 91.5,
         categories: [
-          { id: 'cw', name: '平时与写作', weight: 40, average: 92.5, letter: 'A' },
-          { id: 'test', name: '单元测试', weight: 35, average: 90.4, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'cw', name: '平时与写作 (Minors)', weight: 40, average: 92.5, letter: 'A' },
+          { id: 'test', name: '单元测试 (Majors)', weight: 35, average: 90.4, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -146,9 +146,9 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A',
         overallPercent: 93.2,
         categories: [
-          { id: 'cw', name: 'Classwork', weight: 40, average: 94.0, letter: 'A' },
-          { id: 'test', name: 'Exams', weight: 35, average: 92.3, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'cw', name: 'Classwork (Minors)', weight: 40, average: 94.0, letter: 'A' },
+          { id: 'test', name: 'Exams (Majors)', weight: 35, average: 92.3, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -163,7 +163,7 @@ export function createSamplePreviewDataset() {
         overallLetter: 'A+',
         overallPercent: 97.0,
         categories: [
-          { id: 'fit', name: 'Fitness & Participation', weight: 100, average: 97.0, letter: 'A+' },
+          { id: 'fit', name: 'Fitness & Participation (Minors)', weight: 100, average: 97.0, letter: 'A+' },
         ],
       },
     ],

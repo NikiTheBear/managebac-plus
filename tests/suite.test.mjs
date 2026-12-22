@@ -8,9 +8,12 @@ import vm from 'node:vm';
 import { BNDS_AP_NEWUI_PROFILE } from '../profiles/bnds-ap-newui.js';
 import { GPA_RULE_TEMPLATES, PROFILES } from '../profiles/index.js';
 import {
+  classifyCategoryGroup,
   computeWeightedPoint,
+  effectiveBandThreshold,
   evaluateCourse,
   evaluatePortfolio,
+  getSortedBands,
   isRulesConfigured,
   normalizeCategories,
   roundWithMode,
@@ -23,7 +26,8 @@ import { exportTasksToIcs, parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
 import { createAppServer } from '../server/index.mjs';
 import { LocalStore, toLocalDayKey } from '../server/store.mjs';
-import { StoreCore, dispatchApiRequest } from '../shared/store-core.js';
+import { StoreCore, createDefaultDb, dispatchApiRequest, normalizeGpaRules } from '../shared/store-core.js';
+import { buildTaskGradeHistory } from '../shared/trends.js';
 import { buildLaunchdPlist, buildWindowsStartupVbs, isMacTccProtectedDir } from '../scripts/autostart.mjs';
 
 test('BNDS profile classifies AP / PreAP / DD / CNCC / PE accurately', () => {
@@ -50,6 +54,127 @@ test('BNDS profile classifies AP / PreAP / DD / CNCC / PE accurately', () => {
   const pe = BNDS_AP_NEWUI_PROFILE.classifyCourse('PE - CNCC00PE01 (Grade 10)');
   assert.equal(pe.track, 'cncc');
   assert.equal(pe.includeInGpa, false);
+});
+
+test('Major / Minor category groups are recognised for AP, A-Level and IB and saved in snapshots', () => {
+  assert.equal(classifyCategoryGroup('Labs or Assessments (Majors)'), 'major');
+  assert.equal(classifyCategoryGroup('Homework & Classwork (Minors)'), 'minor');
+  assert.equal(classifyCategoryGroup('Final Exam'), '');
+
+  const course = {
+    id: 'group_test',
+    name: 'AP Test Course',
+    track: 'ap',
+    overallPercent: 94,
+    categories: [
+      { id: 'tests', name: 'Tests (Majors)', weight: 50, average: 80 },
+      { id: 'hw', name: 'Homework (Minors)', weight: 50, average: 90 },
+    ],
+  };
+  const bndsResult = evaluateCourse(course, {
+    profileId: 'bnds-ap-newui',
+    gpaRules: GPA_RULE_TEMPLATES.bnds_ref_43,
+    courseOverrides: {},
+  }, {});
+  assert.equal(bndsResult.categoryGroups.major.percent, 80);
+  assert.equal(bndsResult.categoryGroups.minor.percent, 90);
+
+  for (const profileId of ['alevel-classic', 'ibdp-newui']) {
+    const profile = PROFILES.find((p) => p.id === profileId);
+    const result = evaluateCourse({ ...course, track: profileId === 'ibdp-newui' ? 'ib_hl' : 'alevel' }, {
+      profileId,
+      gpaRules: profile.defaultGpaRules,
+    }, {});
+    assert.equal(result.categoryGroups.major.percent, 80);
+    assert.equal(result.categoryGroups.minor.percent, 90);
+  }
+
+  const store = new StoreCore();
+  store.db.settings = {
+    ...store.db.settings,
+    profileId: 'bnds-ap-newui',
+    gpaRules: GPA_RULE_TEMPLATES.bnds_ref_43,
+    courseOverrides: {},
+  };
+  store.db.dataset = { ...store.db.dataset, source: 'live', courses: [course] };
+  store.recalculateLatestSnapshot();
+  const snapshot = store.db.snapshots.at(-1);
+  assert.equal(snapshot.courseGroups.group_test.major.percent, 80);
+  assert.equal(snapshot.courseGroups.group_test.major.unweightedGpa, 3.5);
+  assert.equal(snapshot.courseGroups.group_test.minor.percent, 90);
+  assert.equal(snapshot.courseGroups.group_test.minor.unweightedGpa, 4);
+});
+
+test('Graded task dates reconstruct multi-day course and Major / Minor history', () => {
+  const settings = {
+    profileId: 'bnds-ap-newui',
+    gpaRules: GPA_RULE_TEMPLATES.bnds_ref_43,
+    courseOverrides: {},
+  };
+  const course = {
+    id: 'trend_course',
+    name: 'Trend Course',
+    track: 'ap',
+    categories: [
+      { id: 'tests', name: 'Tests (Majors)', weight: 50, average: 90 },
+      { id: 'hw', name: 'Homework (Minors)', weight: 50, average: 80 },
+    ],
+  };
+  const result = evaluateCourse(course, settings, {});
+  const history = buildTaskGradeHistory([result], [
+    { id: 't1', courseId: 'trend_course', categoryName: 'Tests (Majors)', score: 80, maxScore: 100, dueDate: '2026-10-01' },
+    { id: 't2', courseId: 'trend_course', categoryName: 'Homework (Minors)', score: 40, maxScore: 50, dueDate: '2026-10-05' },
+    { id: 't3', courseId: 'trend_course', categoryName: 'Tests (Majors)', score: 100, maxScore: 100, dueDate: '2026-10-10' },
+    { id: 't4', courseId: 'trend_course', categoryName: 'Tests (Majors)', gradeLabel: 'A', dueDate: '2026-10-15' },
+    { id: 't5', courseId: 'trend_course', categoryName: 'Tests (Majors)', score: 0, maxScore: 100, status: 'upcoming', statusText: 'Not Assessed Yet', dueDate: '2026-10-20' },
+    { id: 't6', courseId: 'trend_course', categoryName: 'Tests (Majors)', score: 0, maxScore: 100, status: 'missing', statusText: 'Missing', dueDate: '2026-10-21' },
+    { id: 't7', courseId: 'trend_course', categoryName: 'Tests (Majors)', score: 0, maxScore: 100, status: 'submitted', statusText: 'Not Assessed Yet', dueDate: '2026-10-22' },
+  ], settings);
+  const points = history.trend_course.points;
+  assert.deepEqual(points.map((point) => point.dayKey), ['2026-10-01', '2026-10-05', '2026-10-10', '2026-10-15']);
+  assert.equal(points[0].percent, 80);
+  assert.equal(points[1].percent, 80);
+  assert.equal(points[2].percent, 85);
+  assert.equal(points[3].percent, 85);
+  assert.equal(points[2].major.percent, 90);
+  assert.equal(points[2].minor.percent, 80);
+  assert.equal(points[2].major.weightedGpa, 4);
+
+  const ibProfile = PROFILES.find((profile) => profile.id === 'ibdp-newui');
+  const ibSettings = { profileId: ibProfile.id, gpaRules: ibProfile.defaultGpaRules };
+  const ibCourse = {
+    id: 'ib_course',
+    name: 'IB Chemistry HL',
+    track: 'ib_hl',
+    categories: [{ id: 'tests', name: 'Tests (Majors)', weight: 100, average: 72 }],
+  };
+  const ibResult = evaluateCourse(ibCourse, ibSettings, {});
+  const ibHistory = buildTaskGradeHistory([ibResult], [
+    { id: 'ib1', courseId: 'ib_course', categoryName: 'Tests (Majors)', gradeLabel: '5', dueDate: '2026-10-01' },
+    { id: 'ib2', courseId: 'ib_course', categoryName: 'Tests (Majors)', gradeLabel: '6', dueDate: '2026-11-01' },
+  ], ibSettings);
+  const ibPoints = ibHistory.ib_course.points;
+  assert.equal(ibPoints.length, 2);
+  assert.equal(ibPoints[0].major.percent, 66);
+  assert.equal(ibPoints[1].major.percent, 72);
+
+  const mixedCourse = {
+    id: 'mixed_course',
+    name: 'Mixed Category Course',
+    track: 'ap',
+    categories: [
+      { id: 'major', name: 'Tests (Majors)', weight: 50, average: 90 },
+      { id: 'minor', name: 'Homework (Minors)', weight: 50, average: 70 },
+    ],
+  };
+  const mixedResult = evaluateCourse(mixedCourse, settings, {});
+  const mixedHistory = buildTaskGradeHistory([mixedResult], [
+    { id: 'mixed1', courseId: 'mixed_course', categoryName: 'Tests (Majors)', score: 80, maxScore: 100, status: 'graded', dueDate: '2026-10-01' },
+  ], settings);
+  const mixedPoint = mixedHistory.mixed_course.points[0];
+  assert.equal(mixedPoint.percent, 80);
+  assert.equal(mixedPoint.major.percent, 90);
+  assert.equal(mixedPoint.minor.percent, 70);
 });
 
 test('GPA rule templates: official BNDS unweighted 4.3 (.5 rounding), additive, table, blank_custom, excludePatterns', () => {
@@ -106,6 +231,133 @@ test('GPA rule templates: official BNDS unweighted 4.3 (.5 rounding), additive, 
   const exRules = { ...addRules, excludePatterns: ['\\bPE\\b', '[invalid'] };
   assert.equal(shouldExcludeCourse({ name: 'PE - Fitness', track: 'cncc' }, exRules), true);
   assert.equal(shouldExcludeCourse({ name: 'AP Chemistry 10', track: 'ap' }, exRules), false);
+});
+
+test('CNCC 2026–2027 scale uses official thresholds, A*–F labels and independent GPA values', () => {
+  const rules = GPA_RULE_TEMPLATES.bnds_ref_43;
+  assert.equal(rules.trackScales.cncc.roundToIntegerAtHalf, false);
+  const expected = [
+    [100, 'A*', 4.3], [94.5, 'A*', 4.3], [94.49, 'A', 4.15], [89.5, 'A', 4.15],
+    [89.49, 'A-', 4.0], [84.5, 'A-', 4.0], [84.49, 'B', 3.0], [69.5, 'B', 3.0],
+    [69.49, 'C', 2.0], [59.5, 'C', 2.0], [59.49, 'F', 0], [0, 'F', 0],
+  ];
+  for (const [percent, label, gpa] of expected) {
+    const band = scoreToBand(percent, rules, 'cncc');
+    assert.equal(band.label, label, String(percent));
+    assert.equal(band.unweightedGpa, gpa, String(percent));
+  }
+  assert.deepEqual(
+    getSortedBands(rules, 'cncc').map((b) => [b.label, b.minPercent, b.unweightedGpa]),
+    [['A*', 94.5, 4.3], ['A', 89.5, 4.15], ['A-', 84.5, 4.0], ['B', 69.5, 3.0], ['C', 59.5, 2.0], ['F', 0, 0]],
+  );
+  // CNCC boundaries are exact halves; do not subtract the AP .5 rounding offset.
+  assert.equal(effectiveBandThreshold(94.5, rules, 'cncc'), 94.5);
+  assert.equal(effectiveBandThreshold(95, rules, 'ap'), 94.5);
+  // AP / PreAP / DD keep the shared 4.3 scale.
+  assert.equal(scoreToBand(94.5, rules, 'ap').label, 'A+');
+  assert.equal(scoreToBand(94.5, rules, 'ap').unweightedGpa, 4.3);
+  assert.equal(scoreToBand(89.5, rules, 'ap').unweightedGpa, 4.0);
+  assert.equal(scoreToBand(84.5, rules, 'ap').unweightedGpa, 3.75);
+  // Templates without a track scale (e.g. US 4.0) still fall back to the shared table.
+  assert.equal(scoreToBand(95, GPA_RULE_TEMPLATES.us_40, 'cncc').unweightedGpa, 4.0);
+  assert.equal(scoreToBand(95, GPA_RULE_TEMPLATES.us_40, 'cncc').label, 'A');
+});
+
+test('CNCC courses use the 2026–2027 CNCC scale for percent, letter, targets and snapshots', () => {
+  const settings = {
+    profileId: 'bnds-ap-newui',
+    gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43),
+    courseOverrides: {},
+  };
+
+  const byPercent = evaluateCourse({
+    id: 'cncc-1', name: 'Chinese', code: 'CNCC00CHI01', track: 'cncc', overallPercent: 91.5,
+    categories: [
+      { id: 'tests', name: 'Tests (Majors)', weight: 60, average: 91.5 },
+      { id: 'final', name: 'Final Exam (Majors)', weight: 40, average: null },
+    ],
+  }, settings, {});
+  assert.equal(byPercent.currentBand.label, 'A');
+  assert.equal(byPercent.unweightedPoint, 4.15);
+  assert.equal(byPercent.weightedPoint, 4.15);
+  assert.equal(byPercent.targetLabel, 'A*');
+  assert.deepEqual(
+    byPercent.targetMatrix.map((row) => [row.label, row.minPercent, row.effectiveThreshold]),
+    [['A*', 94.5, 94.5], ['A', 89.5, 89.5], ['A-', 84.5, 84.5], ['B', 69.5, 69.5], ['C', 59.5, 59.5]],
+  );
+  // 91.5 × 60% = 54.9 → A*: (94.5 − 54.9) / 0.4 = 99; A: (89.5 − 54.9) / 0.4 = 86.5
+  assert.equal(byPercent.reqForTarget.requiredPercent, 99);
+  assert.equal(byPercent.targetMatrix.find((row) => row.label === 'A').requiredPercent, 86.5);
+
+  const byLetter = evaluateCourse({ id: 'cncc-2', name: 'History', track: 'cncc', overallLetter: 'A*' }, settings, {});
+  assert.equal(byLetter.currentBand.label, 'A*');
+  assert.equal(byLetter.unweightedPoint, 4.3);
+  assert.equal(byLetter.gradeSource, 'reported');
+
+  const byManual = evaluateCourse({
+    id: 'cncc-3', name: 'Politics', track: 'cncc', overallLetter: 'B',
+  }, { ...settings, courseOverrides: { 'cncc-3': { gradeLabel: 'C' } } }, {});
+  assert.equal(byManual.gradeSource, 'manual');
+  assert.equal(byManual.currentBand.label, 'C');
+  assert.equal(byManual.unweightedPoint, 2);
+
+  const store = new StoreCore();
+  store.db.settings = { ...store.db.settings, ...settings };
+  store.db.dataset = {
+    ...store.db.dataset,
+    source: 'live',
+    courses: [{
+      id: 'cncc-4', name: 'Geography', code: 'CNCC00GEO01', track: 'cncc',
+      categories: [
+        { id: 'major', name: 'Tests (Majors)', weight: 50, average: 92 },
+        { id: 'minor', name: 'Homework (Minors)', weight: 50, average: 85 },
+      ],
+    }],
+  };
+  store.recalculateLatestSnapshot();
+  const snapshot = store.db.snapshots.at(-1);
+  assert.equal(snapshot.courseGroups['cncc-4'].major.label, 'A');
+  assert.equal(snapshot.courseGroups['cncc-4'].major.unweightedGpa, 4.15);
+  assert.equal(snapshot.courseGroups['cncc-4'].minor.label, 'A-');
+  assert.equal(snapshot.courseGroups['cncc-4'].minor.unweightedGpa, 4);
+  // Overall 88.5% (92 × 50% + 85 × 50%) → A- (4.0) on the CNCC scale.
+  assert.equal(snapshot.unweightedGpa, 4);
+});
+
+test('CNCC track scale persists in gpaRules, upgrades legacy saved rules and respects edits', () => {
+  const base = GPA_RULE_TEMPLATES.bnds_ref_43;
+  const legacy = structuredClone(base);
+  delete legacy.trackScales;
+  const upgraded = normalizeGpaRules(legacy, base);
+  assert.equal(upgraded.trackScales.cncc.roundToIntegerAtHalf, false);
+  assert.deepEqual(upgraded.trackScales.cncc.bands.map((b) => b.label), ['A*', 'A', 'A-', 'B', 'C', 'F']);
+
+  const edited = structuredClone(base);
+  edited.trackScales.cncc.bands.find((b) => b.label === 'A').unweightedGpa = 4.2;
+  const saved = normalizeGpaRules(edited, base);
+  assert.equal(saved.trackScales.cncc.bands.find((b) => b.label === 'A').unweightedGpa, 4.2);
+  assert.equal(
+    evaluateCourse({ id: 'x', name: 'Chinese', track: 'cncc', overallPercent: 92 }, { gpaRules: saved }, {}).unweightedPoint,
+    4.2,
+  );
+  assert.deepEqual(normalizeGpaRules({ ...base, trackScales: {} }, base).trackScales, {});
+  // Switching to another template (e.g. US 4.0) must not inherit via the BNDS fallback.
+  assert.deepEqual(normalizeGpaRules(GPA_RULE_TEMPLATES.us_40, base).trackScales, {});
+  const legacyUs = structuredClone(GPA_RULE_TEMPLATES.us_40);
+  delete legacyUs.trackScales;
+  assert.deepEqual(normalizeGpaRules(legacyUs, base).trackScales, {});
+
+  const legacyDb = createDefaultDb();
+  legacyDb.settings.gpaRules = legacy;
+  legacyDb.dataset = {
+    ...legacyDb.dataset,
+    source: 'live',
+    courses: [{ id: 'cncc-old', name: 'Chinese', code: 'CNCC00CHI01', track: 'cncc', overallPercent: 91.5 }],
+  };
+  const loaded = new StoreCore({ initialDb: legacyDb });
+  assert.ok(loaded.db.settings.gpaRules.trackScales?.cncc);
+  loaded.recalculateLatestSnapshot();
+  assert.equal(loaded.db.snapshots.at(-1).unweightedGpa, 4.15);
 });
 
 test('Task Category Averages infers missing weight, matches official average, and blends hypotheticalTasks', () => {
@@ -1608,7 +1860,7 @@ test('v0.6.1 autostart helpers: launchd default logDir, TCC check & Windows VBS'
   assert.ok(plist.includes('/usr/local/bin/node'));
   assert.ok(plist.includes('<key>RunAtLoad</key>'));
   assert.ok(plist.includes('<key>KeepAlive</key>'));
-  assert.ok(plist.includes('Library/Logs/managebac-plus'));
+  assert.ok(plist.replace(/\\/g, '/').includes('Library/Logs/managebac-plus'));
   assert.ok(plist.includes('127.0.0.1'));
   assert.ok(plist.includes('4321'));
 

@@ -1,7 +1,10 @@
 # ManageBac+ v0.6.1 — Windows 安装与使用说明
 
-> 适用于 **Windows 10/11** 上的 **Chrome 或 Edge** 浏览器（暂不支持 Safari、Firefox）。  
+> 适用于 **Windows 10/11** 上的 **Google Chrome、Microsoft Edge**（推荐），以及 **Brave、Opera、Vivaldi** 等 Chromium 内核浏览器；暂不支持 Firefox、Safari。
+>
 > 支持 **AP / A-Level / IB DP** 课程模板，适配 `*.managebac.cn` 与 `*.managebac.com`（优先适配 BNDS 新界面）。
+>
+> 扩展管理页：Chrome `chrome://extensions` · Edge `edge://extensions` · Brave `brave://extensions` · Opera `opera://extensions` · Vivaldi `vivaldi://extensions`
 
 ---
 
@@ -10,11 +13,13 @@
 **完全无需安装 Node.js**，也不用保持命令行窗口打开：
 
 1. 下载 **`managebac-plus-extension-0.6.1.zip`** 并解压到一个固定文件夹（例如 `D:\ManageBacPlus-Extension`），确认目录根层直接有 `manifest.json`。
-2. 打开 `chrome://extensions` 或 `edge://extensions`，开启右上角 **开发者模式**。
-3. 点击 **加载已解压的扩展程序**，选择包含 `manifest.json` 的文件夹。
+2. 打开上面对应浏览器的扩展管理页，开启右上角 **开发者模式**。
+3. 点击 **加载已解压的扩展程序**（英文界面为 **Load unpacked**），选择包含 `manifest.json` 的文件夹。
 4. 打开并登录学校 ManageBac 学生工作区（例如 `https://bnds.managebac.cn` 或 `*.managebac.com`）。
-5. 点击浏览器右上角 **ManageBac+ Collector** → **同步全部课程和课表**，然后打开 **工作台**、**消息中心** 或 **课程体系与规则**。
-6. 所有数据保存在本机浏览器 `chrome.storage.local` 中，可在工作台导出/导入 JSON 备份。
+5. 点击浏览器工具栏或扩展菜单中的 **ManageBac+ Collector** → **同步全部课程和课表**，然后打开 **工作台**、**消息中心** 或 **课程体系与规则**。
+6. **开启桌面提醒与校时**：从扩展弹窗点击 **打开工作台**（不要用 `127.0.0.1:4321` 网页版）→ **智能课表** → **🔔 提醒设置**。可开启「开启桌面提醒」，选择「刚下课」或「上课前自定义提前 N 分钟」（1–60，默认 5），分别开关「老师新消息」「成绩 / 评语更新」，并可点击 **立即校时** 查看授时来源（优先 ManageBac 学校服务器，失败回退公开授时接口/本机时钟）、偏差与校准时间。点击通知会跳转到工作台对应的课表 / 消息中心 / 科目详情。浏览器需保持运行，且系统通知权限允许 Chrome/Edge 发送通知（Windows 11 默认显示在右下角，注意关闭「勿扰 / 专注助手」）。
+7. 所有数据保存在本机浏览器 `chrome.storage.local` 中，可在工作台导出/导入 JSON 备份。
+8. 如果只读到课程、成绩一直为 0：确认 ManageBac 课程页已显示成绩，并在扩展详情把 **网站访问权限 / 站点访问权限 / Site access** 设为 **在所有网站上 / On all sites**（或点击同步时允许访问 ManageBac）。扩展需要后台打开课程页读取分类均分；工作台右上角 **同步 ManageBac** 可重新触发完整采集，仍然不需要 Node.js。
 
 ---
 
@@ -36,7 +41,7 @@
 
 ### 3. 安装扩展与双模式使用
 
-1. 在 `chrome://extensions` 或 `edge://extensions` 开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择解压目录中的 **`extension/`** 子文件夹。
+1. 在对应浏览器的扩展管理页开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择解压目录中的 **`extension/`** 子文件夹。
 2. 本地服务运行时，弹窗状态会显示 **扩展 + 本地服务**，底部出现 `本地服务 4321 ↗`。
 3. 每次同步都会优先写入浏览器 `chrome.storage.local`，并静默镜像至本地服务 `data/db.json`。关闭命令行窗口后，纯扩展工作台仍可正常使用。
 
@@ -68,5 +73,9 @@ npm run autostart:uninstall  # 取消开机自启动
 
 - **命令行提示找不到 `node` 或版本过低**：请安装 Node.js 20+ 后重新双击 `start-windows.bat`，或直接使用方式一的零服务器纯扩展版。
 - **端口 `4321` 被占用**：关闭旧版 ManageBac+ 服务窗口后再启动。
-- **加载扩展后没有图标**：确认选择了包含 `manifest.json` 的目录并已开启开发者模式，在扩展“详情”查看是否有报错。
+- **加载扩展后没有图标**：确认选择了包含 `manifest.json` 的目录并已开启开发者模式，在扩展“详情”查看是否有报错；同时打开浏览器的扩展菜单，把 **ManageBac+ Collector** 固定到工具栏。
+- **Microsoft Edge 能安装吗？**：可以。打开 `edge://extensions` 按相同步骤加载；Edge 的站点权限名为 **站点访问权限**。Brave、Opera、Vivaldi 等 Chromium 浏览器通常也可按相同方式加载；Firefox、Safari 暂不支持。
 - **同步不到某门课或某条消息**：请先刷新 ManageBac 页面并重试同步，可在工作台查看诊断信息。
+- **收不到桌面提醒怎么办？**：确认是从扩展弹窗打开的 **内置工作台 → 智能课表 → 🔔 提醒设置** 中开启了提醒（本地服务器网页 `127.0.0.1:4321` 无法发系统通知）；浏览器保持运行；Windows **设置 → 系统 → 通知** 中允许 Chrome/Edge 通知并关闭「勿扰 / 专注助手」；上课提醒需先同步完整课表；新消息/成绩提醒需保持一个已登录的 ManageBac 标签页打开并开启自动同步（延迟取决于同步周期），开启后的第一次同步只建立基线不补弹历史变化。
+- **点击通知会跳到哪里？**：上课提醒 → 工作台智能课表；成绩/评语更新 → 对应科目详情；新消息 → 消息中心对应课程筛选或全部消息。
+- **校时失败或偏差仍然很大？**：扩展优先读取 ManageBac 学校服务器时间，失败时尝试公开授时接口，全部失败则继续使用本机/上次校准时钟。请检查网络或代理后点击「立即校时」重试，并确认 Windows 系统时区与学校所在地一致。

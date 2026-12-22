@@ -109,6 +109,31 @@ const { classifyCourse } = __mbpReq("shared/courses.js");
  */
 
 /**
+ * 2026–2027 学年 CNCC 课程官方 GPA 换算表（独立于 AP / PreAP / DD 的等级线）。
+ * 成绩单上地理 / 历史 / 政治以百分制呈现，按此表换算：
+ *   94.50–100 → A*  4.3
+ *   89.50–94.49 → A  4.15
+ *   84.50–89.49 → A- 4.0
+ *   69.50–84.49 → B  3.0
+ *   59.50–69.49 → C  2.0
+ *   0–59.49 → F     0.0
+ * 边界本身已是 .50，因此关闭通用规则里的「定级前四舍五入到整数」。
+ */
+const CNCC_2026_2027_SCALE = {
+  name: 'CNCC 2026–2027 学年 GPA',
+  maxGpa: 4.3,
+  roundToIntegerAtHalf: false,
+  bands: [
+    { label: 'A*', minPercent: 94.5, unweightedGpa: 4.3, color: '#059669' },
+    { label: 'A', minPercent: 89.5, unweightedGpa: 4.15, color: '#0D9488' },
+    { label: 'A-', minPercent: 84.5, unweightedGpa: 4.0, color: '#0284C7' },
+    { label: 'B', minPercent: 69.5, unweightedGpa: 3.0, color: '#2563EB' },
+    { label: 'C', minPercent: 59.5, unweightedGpa: 2.0, color: '#D97706' },
+    { label: 'F', minPercent: 0, unweightedGpa: 0.0, color: '#DC2626' },
+  ],
+};
+
+/**
  * 四套内置 GPA 规则模板（均可通过「设置」可视化编辑，也可从零按学校手册填空）
  */
 const GPA_RULE_TEMPLATES = {
@@ -138,6 +163,9 @@ const GPA_RULE_TEMPLATES = {
       preap: { label: 'PreAP', bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#2563EB' },
       dd:    { label: 'DD',    bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
+    },
+    trackScales: {
+      cncc: CNCC_2026_2027_SCALE,
     },
   },
   us_40: {
@@ -171,6 +199,7 @@ const GPA_RULE_TEMPLATES = {
       dd:    { label: 'DD',    bonus: 0,   defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: 0,   defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
+    trackScales: {},
   },
   table_example: {
     name: '独立加权表范例',
@@ -202,6 +231,7 @@ const GPA_RULE_TEMPLATES = {
       dd:    { label: 'DD',    bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
+    trackScales: {},
   },
   blank_custom: {
     name: '空白填空模板（按官方手册填）',
@@ -233,6 +263,7 @@ const GPA_RULE_TEMPLATES = {
       dd:    { label: 'DD',    bonus: null, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: null, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
+    trackScales: {},
   },
 };
 
@@ -332,6 +363,7 @@ function withProgrammeRules(profile, trackColors) {
     bands: scale.bands.map(({ label, min, gpa, color }) => ({
       label, minPercent: min, unweightedGpa: gpa, color, weightedByTrack: {},
     })),
+    trackScales: {},
   };
   return { ...profile, defaultGpaRules, classifyCourse: (name) => classifyCourse(name, profile.id) };
 }
@@ -508,6 +540,7 @@ Object.defineProperty(__mbpExports, "toNum", { enumerable: true, configurable: t
 Object.defineProperty(__mbpExports, "roundWithMode", { enumerable: true, configurable: true, get: () => roundWithMode });
 Object.defineProperty(__mbpExports, "roundTo", { enumerable: true, configurable: true, get: () => roundTo });
 Object.defineProperty(__mbpExports, "isFinalCategory", { enumerable: true, configurable: true, get: () => isFinalCategory });
+Object.defineProperty(__mbpExports, "classifyCategoryGroup", { enumerable: true, configurable: true, get: () => classifyCategoryGroup });
 Object.defineProperty(__mbpExports, "adaptLegacyScale", { enumerable: true, configurable: true, get: () => adaptLegacyScale });
 Object.defineProperty(__mbpExports, "isRulesConfigured", { enumerable: true, configurable: true, get: () => isRulesConfigured });
 Object.defineProperty(__mbpExports, "effectiveBandThreshold", { enumerable: true, configurable: true, get: () => effectiveBandThreshold });
@@ -568,6 +601,55 @@ function isFinalCategory(name = '') {
   return /\b(final|exam)\b|期末/i.test(String(name || ''));
 }
 
+/**
+ * Some schools expose their assessment weight groups as "Majors" / "Minors"
+ * (or "Major Tests" / "Minor Quizzes") in ManageBac category names. Keep the
+ * detection profile-agnostic so AP, A-Level and IB workbooks share one rule.
+ */
+function classifyCategoryGroup(name = '') {
+  const raw = String(name || '').trim();
+  if (!raw) return '';
+  const words = raw.toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  if (/(^| )(?:minor|minors)( |$)/.test(words) || /辅修|小测|次要评估/.test(raw)) return 'minor';
+  if (/(^| )(?:major|majors)( |$)/.test(words) || /主修|大考|主要评估/.test(raw)) return 'major';
+  return '';
+}
+
+function groupFromCategoryRecord(category = {}) {
+  const explicitRaw = category.gpaGroup
+    ?? category.categoryGroup
+    ?? category.assessmentGroup
+    ?? category.group
+    ?? '';
+  const explicit = classifyCategoryGroup(explicitRaw);
+  if (explicit) return explicit;
+  if (category.isMinor === true || category.is_minor === true) return 'minor';
+  if (category.isMajor === true) return 'major';
+  if (category.isMajor === false) return 'minor';
+  return classifyCategoryGroup(category.name);
+}
+
+function summarizeCategoryGroups(categories = [], precision = 2, rounding = 'round') {
+  const out = {
+    major: { percent: null, weight: 0, count: 0 },
+    minor: { percent: null, weight: 0, count: 0 },
+  };
+  for (const group of ['major', 'minor']) {
+    const scored = categories.filter((c) => (
+      c && c.group === group && c.hasScore && c.average !== null && c.weight > 0
+    ));
+    const weight = scored.reduce((sum, c) => sum + c.weight, 0);
+    if (weight <= 0) continue;
+    const percent = scored.reduce((sum, c) => sum + c.average * c.weight, 0) / weight;
+    out[group] = {
+      percent: roundWithMode(percent, precision, rounding),
+      weight: roundWithMode(weight, precision, rounding),
+      count: scored.length,
+    };
+  }
+  return out;
+}
+
 function normalizeTrackMap(rawTracks, legacyBonuses) {
   const out = {};
   const keys = new Set([
@@ -625,6 +707,25 @@ function normalizeBand(b) {
   };
 }
 
+function normalizeTrackScales(rawScales) {
+  const out = {};
+  if (!rawScales || typeof rawScales !== 'object' || Array.isArray(rawScales)) return out;
+  for (const [track, rawScale] of Object.entries(rawScales)) {
+    if (!rawScale || typeof rawScale !== 'object') continue;
+    const bands = Array.isArray(rawScale.bands) ? rawScale.bands.map(normalizeBand).filter(Boolean) : [];
+    if (bands.length === 0) continue;
+    out[track] = {
+      name: String(rawScale.name || '').trim(),
+      maxGpa: toNum(rawScale.maxGpa, null),
+      roundToIntegerAtHalf: rawScale.roundToIntegerAtHalf === undefined || rawScale.roundToIntegerAtHalf === null
+        ? null
+        : Boolean(rawScale.roundToIntegerAtHalf),
+      bands,
+    };
+  }
+  return out;
+}
+
 /**
  * 将 `settings`（含新版 `gpaRules` 或旧版 `gradingScale`）、或直接传入的规则对象归一化为 `gpaRules`。
  */
@@ -656,7 +757,28 @@ function adaptLegacyScale(settingsOrRules) {
     excludePatterns: Array.isArray(raw.excludePatterns) ? [...raw.excludePatterns] : [],
     bands,
     tracks,
+    trackScales: normalizeTrackScales(raw.trackScales),
   };
+}
+
+function trackScaleFor(rules, track) {
+  if (!rules || !track) return null;
+  return rules.trackScales?.[track] || null;
+}
+
+function sortedValidBands(bands) {
+  return (Array.isArray(bands) ? bands : [])
+    .filter((b) => b.minPercent !== null && b.unweightedGpa !== null)
+    .sort((a, b) => b.minPercent - a.minPercent)
+    .map((b) => ({ ...b }));
+}
+
+function roundHalfForTrack(rules, track) {
+  const scale = trackScaleFor(rules, track);
+  if (scale && scale.roundToIntegerAtHalf !== null && scale.roundToIntegerAtHalf !== undefined) {
+    return Boolean(scale.roundToIntegerAtHalf);
+  }
+  return Boolean(rules?.roundToIntegerAtHalf);
 }
 
 /**
@@ -676,6 +798,11 @@ function isRulesConfigured(gpaRules) {
       missingCount += 1;
     }
   }
+  for (const scale of Object.values(rules.trackScales || {})) {
+    for (const b of scale?.bands || []) {
+      if (b.minPercent === null || b.unweightedGpa === null) missingCount += 1;
+    }
+  }
   return {
     configured: validBandsCount > 0 && missingCount === 0,
     missingCount,
@@ -683,51 +810,54 @@ function isRulesConfigured(gpaRules) {
   };
 }
 
-function effectiveBandThreshold(minPercent, gpaRules) {
+function effectiveBandThreshold(minPercent, gpaRules, track = '') {
   const m = toNum(minPercent, null);
   if (m === null) return null;
-  if (gpaRules?.roundToIntegerAtHalf && m > 0) {
+  const rules = adaptLegacyScale(gpaRules);
+  if (roundHalfForTrack(rules, track) && m > 0) {
     return roundTo(m - 0.5, 2);
   }
   return m;
 }
 
-function getSortedBands(gpaRules) {
+function getSortedBands(gpaRules, track = '') {
   const rules = adaptLegacyScale(gpaRules);
   if (!rules) return [];
-  return rules.bands
-    .filter((b) => b.minPercent !== null && b.unweightedGpa !== null)
-    .sort((a, b) => b.minPercent - a.minPercent)
-    .map((b) => ({ ...b }));
+  const scale = trackScaleFor(rules, track);
+  if (scale) {
+    const scaleBands = sortedValidBands(scale.bands);
+    if (scaleBands.length > 0) return scaleBands;
+  }
+  return sortedValidBands(rules.bands);
 }
 
-function scoreToBand(percent, gpaRules) {
+function scoreToBand(percent, gpaRules, track = '') {
   const p = toNum(percent, null);
   const emptyBand = { label: '—', minPercent: null, min: null, unweightedGpa: null, gpa: null, color: '#94A3B8', weightedByTrack: null };
   if (p === null) return emptyBand;
   const rules = adaptLegacyScale(gpaRules);
-  const bands = getSortedBands(rules);
+  const bands = getSortedBands(rules, track);
   if (bands.length === 0) return emptyBand;
-  const evalPct = rules?.roundToIntegerAtHalf ? Math.floor(p + 0.5 + 1e-9) : p;
+  const evalPct = roundHalfForTrack(rules, track) ? Math.floor(p + 0.5 + 1e-9) : p;
   for (const b of bands) {
     if (evalPct >= b.minPercent - 1e-6) return { ...b };
   }
   return { ...bands[bands.length - 1] };
 }
 
-function bandByLabel(label, gpaRules) {
+function bandByLabel(label, gpaRules, track = '') {
   if (!label) return null;
   const target = String(label).trim().toUpperCase();
-  return getSortedBands(gpaRules).find((b) => b.label.toUpperCase() === target) || null;
+  return getSortedBands(gpaRules, track).find((b) => b.label.toUpperCase() === target) || null;
 }
 
-function nextBandAbove(percent, gpaRules) {
+function nextBandAbove(percent, gpaRules, track = '') {
   const p = toNum(percent, null);
   if (p === null) return null;
   const rules = adaptLegacyScale(gpaRules);
-  const asc = getSortedBands(rules).reverse();
+  const asc = getSortedBands(rules, track).reverse();
   for (const b of asc) {
-    const threshold = effectiveBandThreshold(b.minPercent, rules);
+    const threshold = effectiveBandThreshold(b.minPercent, rules, track);
     if (threshold !== null && threshold > p + 0.005) return b;
   }
   return null;
@@ -745,7 +875,8 @@ function computeWeightedPoint(band, track, gpaRules, customBonus = null) {
   const mode = rules?.weightingMode || 'additive';
   const noBonusOnFail = rules?.noBonusOnFail !== false;
   const capWeightedGpa = Boolean(rules?.capWeightedGpa);
-  const maxGpa = toNum(rules?.maxGpa, null);
+  const scale = trackScaleFor(rules, track);
+  const maxGpa = toNum(scale?.maxGpa, toNum(rules?.maxGpa, null));
   const gpaPrecision = toNum(rules?.gpaPrecision, 3);
   const rounding = rules?.rounding || 'round';
 
@@ -816,6 +947,7 @@ function normalizeCategories(rawCategories = [], overrideCategories = null) {
     letter: c.letter || '',
     taskCount: toNum(c.taskCount, null),
     isFinal: c.isFinal !== undefined ? Boolean(c.isFinal) : isFinalCategory(c.name),
+    group: groupFromCategoryRecord(c),
     inferredWeight: false,
   }));
 
@@ -864,7 +996,12 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
   const includeInGpa = override.includeInGpa !== undefined
     ? Boolean(override.includeInGpa)
     : (course.includeInGpa !== false || course.track === 'ib_core') && !excludedByPattern && trackIncludeInGpa;
-  const targetLabel = bandByLabel(override.targetLabel, rules)?.label || rules?.defaultTargetLabel || 'A+';
+  const trackBands = getSortedBands(rules, track);
+  const defaultTrackTarget = bandByLabel(rules?.defaultTargetLabel, rules, track)?.label
+    || trackBands[0]?.label
+    || rules?.defaultTargetLabel
+    || 'A+';
+  const targetLabel = bandByLabel(override.targetLabel, rules, track)?.label || defaultTrackTarget;
 
   // 处理假设作业（simulation.hypotheticalTasks）
   const hypotheticalTasks = Array.isArray(simulation.hypotheticalTasks)
@@ -934,7 +1071,7 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
       simulatedAverage: simVal,
       hypotheticalCount,
       effectiveAverage,
-      band: scoreToBand(effectiveAverage, rules),
+      band: scoreToBand(effectiveAverage, rules, track),
     };
   });
 
@@ -947,8 +1084,8 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
   const officialLetter = String(course.overallLetter || course.overallGrade || '').trim()
     .replace(/^([1-7])\s*\/\s*7$/, '$1').replace(/＊/g, '*');
   const programmeGrades = ['ibdp-newui', 'alevel-classic'].includes(rules?.profileId);
-  const manualBand = bandByLabel(override.gradeLabel, rules);
-  const reportedBand = (programmeGrades || currentPercent === null) ? bandByLabel(officialLetter, rules) : null;
+  const manualBand = bandByLabel(override.gradeLabel, rules, track);
+  const reportedBand = (programmeGrades || currentPercent === null) ? bandByLabel(officialLetter, rules, track) : null;
   const directBand = manualBand || reportedBand;
   const gradeSource = manualBand ? 'manual' : reportedBand ? 'reported' : currentPercent !== null ? 'percent' : '';
   const canSimulate = currentPercent !== null;
@@ -1016,9 +1153,9 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
     effectivePercent = computedEffective;
   }
 
-  const currentBand = directBand || scoreToBand(currentPercent, rules);
+  const currentBand = directBand || scoreToBand(currentPercent, rules, track);
   const hasSimulation = simulatedFinal !== null || (canSimulate && hasAnyHypOrOverride && computedEffective !== null);
-  const effectiveBand = hasSimulation ? scoreToBand(effectivePercent, rules) : currentBand;
+  const effectiveBand = hasSimulation ? scoreToBand(effectivePercent, rules, track) : currentBand;
   const unweightedPoint = effectiveBand.unweightedGpa !== null
     ? roundWithMode(effectiveBand.unweightedGpa, gpaPrecision, rounding)
     : null;
@@ -1028,10 +1165,10 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
     : null;
 
   // 为所有等级计算「期末至少要考多少分」反推矩阵（支持 .5 四舍五入实际过线）
-  const targetMatrix = (canSimulate ? getSortedBands(rules) : [])
+  const targetMatrix = (canSimulate ? getSortedBands(rules, track) : [])
     .filter((b) => b.minPercent > 0)
     .map((band) => {
-      const effThreshold = effectiveBandThreshold(band.minPercent, rules);
+      const effThreshold = effectiveBandThreshold(band.minPercent, rules, track);
       const req = solveRequiredFinal({
         targetPercent: effThreshold,
         preFinalContribution,
@@ -1053,11 +1190,11 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
       };
     });
 
-  const sortedBands = getSortedBands(rules);
-  const targetBand = bandByLabel(targetLabel, rules) || sortedBands[0] || null;
+  const sortedBands = getSortedBands(rules, track);
+  const targetBand = bandByLabel(targetLabel, rules, track) || sortedBands[0] || null;
   const reqForTarget = canSimulate && targetBand
     ? solveRequiredFinal({
-      targetPercent: effectiveBandThreshold(targetBand.minPercent, rules),
+      targetPercent: effectiveBandThreshold(targetBand.minPercent, rules, track),
       preFinalContribution,
       finalWeight: normalizedFinalWeight,
       currentPercent,
@@ -1066,10 +1203,10 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
     })
     : null;
 
-  const nextBand = directBand && directBand.label !== scoreToBand(currentPercent, rules).label
-    ? null : nextBandAbove(currentPercent, rules);
+  const nextBand = directBand && directBand.label !== scoreToBand(currentPercent, rules, track).label
+    ? null : nextBandAbove(currentPercent, rules, track);
   const gapToNext = nextBand && currentPercent !== null
-    ? roundWithMode(effectiveBandThreshold(nextBand.minPercent, rules) - currentPercent, precision, rounding)
+    ? roundWithMode(effectiveBandThreshold(nextBand.minPercent, rules, track) - currentPercent, precision, rounding)
     : null;
 
   return {
@@ -1081,6 +1218,7 @@ function evaluateCourse(course, settings = {}, simulation = {}) {
     includeInGpa,
     targetLabel,
     categories: detailedCategories,
+    categoryGroups: summarizeCategoryGroups(detailedCategories, precision, rounding),
     hasCategories,
     earnedWeight: roundWithMode(earnedWeight, precision, rounding),
     remainingWeight,
@@ -1179,7 +1317,7 @@ function evaluatePortfolio(courses = [], settings = {}, simulations = {}) {
     .filter((r) => r.includeInGpa && r.nextBand && r.gapToNext !== null)
     .map((r) => {
       const req = solveRequiredFinal({
-        targetPercent: effectiveBandThreshold(r.nextBand.minPercent, rules),
+        targetPercent: effectiveBandThreshold(r.nextBand.minPercent, rules, r.track),
         preFinalContribution: r.preFinalContribution,
         finalWeight: r.finalWeight,
         currentPercent: r.currentPercent,
@@ -1888,7 +2026,7 @@ function matchCourse(courses, path, text) {
 }
 
 /** Store only text previews, never raw HTML, query tokens or arbitrary destination URLs. */
-function mergeMessages(dataset, incoming, now) {
+function mergeMessages(dataset, incoming, now, addedOut = null) {
   const prior = dataset.messages || [];
   if (!Array.isArray(incoming) || !incoming.length) return 0;
   const byId = new Map(prior.map(m => [m.id, m]));
@@ -1917,12 +2055,16 @@ function mergeMessages(dataset, incoming, now) {
     const createdAt = Number.isFinite(timestamp) && timestamp <= Date.parse(now) + 60000
       ? new Date(timestamp).toISOString() : old?.createdAt || null;
     const read = old?.read ?? (typeof raw.unread === 'boolean' ? !raw.unread : !prior.length);
-    if (!old && !read && prior.length) added++;
-    byId.set(id, {
+    const entry = {
       id, url, title, detail: detail || old?.detail || '', kind: messageKind(title, path),
       courseId: course?.id || old?.courseId || '', createdAt, receivedAt: old?.receivedAt || now,
       read, starred: old?.starred || false,
-    });
+    };
+    if (!old && !read && prior.length) {
+      added++;
+      if (Array.isArray(addedOut)) addedOut.push(entry);
+    }
+    byId.set(id, entry);
   }
   if (seen.size) {
     dataset.messages = Array.from(byId.values())
@@ -2024,10 +2166,10 @@ function createSamplePreviewDataset() {
         categories: [
           { id: 'labs', name: 'Labs or Assessments (Majors)', weight: 20, average: 96.0, letter: 'A+' },
           { id: 'tests', name: 'Tests (Majors)', weight: 30, average: 91.0, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 20, average: null, letter: '' },
-          { id: 'hw', name: 'Homework & Classwork', weight: 20, average: 96.5, letter: 'A+' },
-          { id: 'quiz', name: 'Quizzes', weight: 5, average: null, letter: '' },
-          { id: 'part', name: 'Participation', weight: 5, average: null, letter: '' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 20, average: null, letter: '' },
+          { id: 'hw', name: 'Homework & Classwork (Minors)', weight: 20, average: 96.5, letter: 'A+' },
+          { id: 'quiz', name: 'Quizzes (Minors)', weight: 5, average: null, letter: '' },
+          { id: 'part', name: 'Participation (Minors)', weight: 5, average: null, letter: '' },
         ],
       },
       {
@@ -2041,10 +2183,10 @@ function createSamplePreviewDataset() {
         overallLetter: 'A',
         overallPercent: 92.4,
         categories: [
-          { id: 'labs', name: 'Labs', weight: 20, average: 95.0, letter: 'A+' },
-          { id: 'tests', name: 'Unit Tests', weight: 40, average: 90.5, letter: 'A' },
-          { id: 'hw', name: 'Homework & Classwork', weight: 20, average: 93.6, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 20, average: null, letter: '' },
+          { id: 'labs', name: 'Labs (Majors)', weight: 20, average: 95.0, letter: 'A+' },
+          { id: 'tests', name: 'Unit Tests (Majors)', weight: 40, average: 90.5, letter: 'A' },
+          { id: 'hw', name: 'Homework & Classwork (Minors)', weight: 20, average: 93.6, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 20, average: null, letter: '' },
         ],
       },
       {
@@ -2058,9 +2200,9 @@ function createSamplePreviewDataset() {
         overallLetter: 'A+',
         overallPercent: 96.8,
         categories: [
-          { id: 'labs', name: 'Coding Labs', weight: 30, average: 98.0, letter: 'A+' },
-          { id: 'tests', name: 'Assessments', weight: 45, average: 96.0, letter: 'A+' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'labs', name: 'Coding Labs (Majors)', weight: 30, average: 98.0, letter: 'A+' },
+          { id: 'tests', name: 'Assessments (Majors)', weight: 45, average: 96.0, letter: 'A+' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -2075,8 +2217,8 @@ function createSamplePreviewDataset() {
         overallPercent: 94.1,
         categories: [
           { id: 'tests', name: 'Major Tests', weight: 50, average: 93.4, letter: 'A' },
-          { id: 'hw', name: 'Practice & Quizzes', weight: 25, average: 95.5, letter: 'A+' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'hw', name: 'Practice & Quizzes (Minors)', weight: 25, average: 95.5, letter: 'A+' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -2090,9 +2232,9 @@ function createSamplePreviewDataset() {
         overallLetter: 'A-',
         overallPercent: 89.2,
         categories: [
-          { id: 'essays', name: 'Essays & Projects', weight: 50, average: 88.5, letter: 'A-' },
-          { id: 'class', name: 'Reading & Classwork', weight: 30, average: 90.4, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 20, average: null, letter: '' },
+          { id: 'essays', name: 'Essays & Projects (Majors)', weight: 50, average: 88.5, letter: 'A-' },
+          { id: 'class', name: 'Reading & Classwork (Minors)', weight: 30, average: 90.4, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 20, average: null, letter: '' },
         ],
       },
       {
@@ -2106,8 +2248,8 @@ function createSamplePreviewDataset() {
         overallLetter: 'A+',
         overallPercent: 96.0,
         categories: [
-          { id: 'studio', name: 'Studio Portfolio', weight: 70, average: 96.0, letter: 'A+' },
-          { id: 'crit', name: 'Critique & Reflection', weight: 30, average: 96.0, letter: 'A+' },
+          { id: 'studio', name: 'Studio Portfolio (Majors)', weight: 70, average: 96.0, letter: 'A+' },
+          { id: 'crit', name: 'Critique & Reflection (Minors)', weight: 30, average: 96.0, letter: 'A+' },
         ],
       },
       {
@@ -2121,9 +2263,9 @@ function createSamplePreviewDataset() {
         overallLetter: 'A',
         overallPercent: 91.5,
         categories: [
-          { id: 'cw', name: '平时与写作', weight: 40, average: 92.5, letter: 'A' },
-          { id: 'test', name: '单元测试', weight: 35, average: 90.4, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'cw', name: '平时与写作 (Minors)', weight: 40, average: 92.5, letter: 'A' },
+          { id: 'test', name: '单元测试 (Majors)', weight: 35, average: 90.4, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -2137,9 +2279,9 @@ function createSamplePreviewDataset() {
         overallLetter: 'A',
         overallPercent: 93.2,
         categories: [
-          { id: 'cw', name: 'Classwork', weight: 40, average: 94.0, letter: 'A' },
-          { id: 'test', name: 'Exams', weight: 35, average: 92.3, letter: 'A' },
-          { id: 'final', name: 'Final Exam', weight: 25, average: null, letter: '' },
+          { id: 'cw', name: 'Classwork (Minors)', weight: 40, average: 94.0, letter: 'A' },
+          { id: 'test', name: 'Exams (Majors)', weight: 35, average: 92.3, letter: 'A' },
+          { id: 'final', name: 'Final Exam (Majors)', weight: 25, average: null, letter: '' },
         ],
       },
       {
@@ -2154,7 +2296,7 @@ function createSamplePreviewDataset() {
         overallLetter: 'A+',
         overallPercent: 97.0,
         categories: [
-          { id: 'fit', name: 'Fitness & Participation', weight: 100, average: 97.0, letter: 'A+' },
+          { id: 'fit', name: 'Fitness & Participation (Minors)', weight: 100, average: 97.0, letter: 'A+' },
         ],
       },
     ],
@@ -2395,7 +2537,7 @@ Object.defineProperty(__mbpExports, "dispatchApiRequest", { enumerable: true, co
 const { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, PROFILES, getProfileById } = __mbpReq("profiles/index.js");
 const { resolveCourse } = __mbpReq("shared/courses.js");
 const { diffSnapshots, parseDueMs } = __mbpReq("shared/diff.js");
-const { evaluatePortfolio, isRulesConfigured, toNum } = __mbpReq("shared/grading.js");
+const { computeWeightedPoint, evaluatePortfolio, isRulesConfigured, scoreToBand, toNum } = __mbpReq("shared/grading.js");
 const { exportTasksToIcs, parseIcsToTimetable } = __mbpReq("shared/ical.js");
 const { buildInbox, mergeMessages } = __mbpReq("shared/inbox.js");
 const { createSamplePreviewDataset } = __mbpReq("shared/sample-data.js");
@@ -3000,6 +3142,59 @@ function dedupeSnapshotsByDay(rawSnaps, settings) {
   return { snapshots, changed };
 }
 
+function snapshotGroupPoint(groupStat, result, settings) {
+  if (!groupStat || groupStat.percent === null || groupStat.percent === undefined) return null;
+  const band = scoreToBand(groupStat.percent, settings, result.track);
+  return {
+    percent: groupStat.percent,
+    label: band.label || '',
+    unweightedGpa: band.unweightedGpa ?? null,
+    weightedGpa: computeWeightedPoint(band, result.track, settings, result.bonus) ?? null,
+    weight: groupStat.weight ?? null,
+    count: groupStat.count ?? 0,
+  };
+}
+
+/**
+ * Capture both overall and Major/Minor scores in each daily snapshot.
+ * Historical entries wrote only coursePercents; the extra maps let the
+ * trend charts stay accurate for grade-only A-Level / IB courses too.
+ */
+function buildSnapshotCourseData(portfolio, settings) {
+  const coursePercents = {};
+  const courseGpas = {};
+  const courseGroups = {};
+
+  for (const r of portfolio.results || []) {
+    const cid = r.course?.id;
+    if (!cid) continue;
+    if (r.currentPercent !== null && r.currentPercent !== undefined) {
+      coursePercents[cid] = r.currentPercent;
+    }
+
+    const label = r.currentBand?.label && r.currentBand.label !== '—'
+      ? r.currentBand.label
+      : (r.officialLetter || '');
+    if (r.currentPercent !== null || r.unweightedPoint !== null || r.weightedPoint !== null || label) {
+      courseGpas[cid] = {
+        weightedGpa: r.weightedPoint ?? null,
+        unweightedGpa: r.unweightedPoint ?? null,
+        label,
+      };
+    }
+
+    const major = snapshotGroupPoint(r.categoryGroups?.major, r, settings);
+    const minor = snapshotGroupPoint(r.categoryGroups?.minor, r, settings);
+    if (major || minor) {
+      courseGroups[cid] = {};
+      if (major) courseGroups[cid].major = major;
+      if (minor) courseGroups[cid].minor = minor;
+    }
+  }
+
+  return { coursePercents, courseGpas, courseGroups };
+}
+
 function inferEventCategory(ev) {
   return GRADE_EVENT_TYPES.has(ev?.type) ? 'grade' : 'ddl';
 }
@@ -3059,25 +3254,28 @@ function healDbInPlace(db, now = new Date()) {
     const portfolio = evaluatePortfolio(db.dataset.courses, db.settings, {});
     const nextUnweighted = portfolio.unweightedGpa;
     const nextWeighted = effectiveWeightingMode === 'none' ? nextUnweighted : portfolio.weightedGpa;
-    if (nextUnweighted !== null || nextWeighted !== null || courseRes.coursesChanged) {
-      const last = db.snapshots[db.snapshots.length - 1];
-      if ((last.unweightedGpa ?? null) !== nextUnweighted
-        || (last.weightedGpa ?? null) !== nextWeighted
-        || courseRes.coursesChanged) {
-        const coursePercents = {};
-        for (const r of portfolio.results) {
-          if (r.currentPercent !== null && r.currentPercent !== undefined) {
-            coursePercents[r.course.id] = r.currentPercent;
-          }
-        }
-        db.snapshots[db.snapshots.length - 1] = {
-          ...last,
-          weightedGpa: nextWeighted,
-          unweightedGpa: nextUnweighted,
-          coursePercents: { ...(last.coursePercents || {}), ...coursePercents },
-        };
-        changed = true;
-      }
+    const last = db.snapshots[db.snapshots.length - 1];
+    const nextCourseData = buildSnapshotCourseData(portfolio, db.settings);
+    const coursePercents = { ...(last.coursePercents || {}), ...nextCourseData.coursePercents };
+    const courseGpas = { ...(last.courseGpas || {}), ...nextCourseData.courseGpas };
+    const courseGroups = { ...(last.courseGroups || {}), ...nextCourseData.courseGroups };
+
+    const gpaChanged = (last.unweightedGpa ?? null) !== nextUnweighted
+      || (last.weightedGpa ?? null) !== nextWeighted;
+    const courseDataChanged = JSON.stringify(last.coursePercents || {}) !== JSON.stringify(coursePercents)
+      || JSON.stringify(last.courseGpas || {}) !== JSON.stringify(courseGpas)
+      || JSON.stringify(last.courseGroups || {}) !== JSON.stringify(courseGroups);
+
+    if (gpaChanged || courseDataChanged || courseRes.coursesChanged) {
+      db.snapshots[db.snapshots.length - 1] = {
+        ...last,
+        weightedGpa: nextWeighted,
+        unweightedGpa: nextUnweighted,
+        coursePercents,
+        courseGpas,
+        courseGroups,
+      };
+      changed = true;
     }
   }
 
@@ -3133,6 +3331,57 @@ function getDefaultGpaRules(profile) {
   return deepClone({ ...rules, profileId: rules.profileId || DEFAULT_PROFILE_ID });
 }
 
+function normalizeBandRows(rawBands, trackKeys) {
+  const bands = rawBands.map((b) => {
+    const row = b && typeof b === 'object' ? b : {};
+    const rawWbt = row.weightedByTrack && typeof row.weightedByTrack === 'object' ? row.weightedByTrack : {};
+    const weightedByTrack = {};
+    for (const key of trackKeys) {
+      weightedByTrack[key] = nullableNum(rawWbt[key]);
+    }
+    return {
+      label: String(row.label ?? '').trim(),
+      minPercent: nullableNum(row.minPercent ?? row.min),
+      unweightedGpa: nullableNum(row.unweightedGpa ?? row.gpa),
+      color: normalizeColor(row.color, '#64748b'),
+      weightedByTrack,
+    };
+  });
+
+  // 有数值边界的行按从高到低排列，空行保持在末尾便于继续填写
+  bands.sort((a, b) => {
+    if (a.minPercent === null && b.minPercent === null) return 0;
+    if (a.minPercent === null) return 1;
+    if (b.minPercent === null) return -1;
+    return b.minPercent - a.minPercent;
+  });
+  return bands;
+}
+
+function normalizeTrackScales(rawScales, trackKeys, base) {
+  const fallbackScales = base.trackScales || {};
+  if (rawScales === undefined || rawScales === null) return deepClone(fallbackScales);
+  if (typeof rawScales !== 'object' || Array.isArray(rawScales)) return deepClone(fallbackScales);
+  const out = {};
+  for (const [track, rawScale] of Object.entries(rawScales)) {
+    if (!rawScale || typeof rawScale !== 'object' || !Array.isArray(rawScale.bands)) continue;
+    const fallback = fallbackScales[track] || {};
+    const bands = normalizeBandRows(rawScale.bands, trackKeys);
+    if (bands.length === 0) continue;
+    out[track] = {
+      name: String(rawScale.name ?? fallback.name ?? '').trim(),
+      maxGpa: rawScale.maxGpa === null || rawScale.maxGpa === ''
+        ? null
+        : toNum(rawScale.maxGpa, fallback.maxGpa ?? base.maxGpa ?? null),
+      roundToIntegerAtHalf: rawScale.roundToIntegerAtHalf !== undefined
+        ? Boolean(rawScale.roundToIntegerAtHalf)
+        : Boolean(fallback.roundToIntegerAtHalf ?? base.roundToIntegerAtHalf),
+      bands,
+    };
+  }
+  return out;
+}
+
 function normalizeGpaRules(rawRules, fallbackRules = null) {
   if (!rawRules || typeof rawRules !== 'object' || Array.isArray(rawRules)) {
     throw new Error('invalid_gpa_rules');
@@ -3166,29 +3415,17 @@ function normalizeGpaRules(rawRules, fallbackRules = null) {
     };
   }
 
-  const bands = rawRules.bands.map((b) => {
-    const row = b && typeof b === 'object' ? b : {};
-    const rawWbt = row.weightedByTrack && typeof row.weightedByTrack === 'object' ? row.weightedByTrack : {};
-    const weightedByTrack = {};
-    for (const key of trackKeys) {
-      weightedByTrack[key] = nullableNum(rawWbt[key]);
-    }
-    return {
-      label: String(row.label ?? '').trim(),
-      minPercent: nullableNum(row.minPercent ?? row.min),
-      unweightedGpa: nullableNum(row.unweightedGpa ?? row.gpa),
-      color: normalizeColor(row.color, '#64748b'),
-      weightedByTrack,
-    };
-  });
-
-  // 有数值边界的行按从高到低排列，空行保持在末尾便于继续填写
-  bands.sort((a, b) => {
-    if (a.minPercent === null && b.minPercent === null) return 0;
-    if (a.minPercent === null) return 1;
-    if (b.minPercent === null) return -1;
-    return b.minPercent - a.minPercent;
-  });
+  const bands = normalizeBandRows(rawRules.bands, trackKeys);
+  // Only rules that are still the profile's default template inherit its track
+  // scales (e.g. an existing BNDS 4.3 save upgrading to the CNCC 2026–2027
+  // table). Other templates (US 4.0, blank, …) must not silently pick it up.
+  const inheritTrackScales = rawRules.trackScales === undefined
+    && (!rawRules.name || String(rawRules.name).trim() === String(base.name || '').trim());
+  const trackScales = normalizeTrackScales(
+    rawRules.trackScales === undefined && !inheritTrackScales ? {} : rawRules.trackScales,
+    trackKeys,
+    base,
+  );
 
   const rawExclude = rawRules.excludePatterns;
   const excludePatterns = Array.isArray(rawExclude)
@@ -3212,6 +3449,7 @@ function normalizeGpaRules(rawRules, fallbackRules = null) {
     excludePatterns,
     bands,
     tracks,
+    trackScales,
   };
 }
 
@@ -3371,12 +3609,7 @@ class StoreCore {
     const effectiveWeightingMode = this.db.settings?.gpaRules?.weightingMode || 'none';
     const unweightedGpa = portfolio.unweightedGpa;
     const weightedGpa = effectiveWeightingMode === 'none' ? unweightedGpa : portfolio.weightedGpa;
-    const coursePercents = {};
-    for (const r of portfolio.results) {
-      if (r.currentPercent !== null && r.currentPercent !== undefined) {
-        coursePercents[r.course.id] = r.currentPercent;
-      }
-    }
+    const { coursePercents, courseGpas, courseGroups } = buildSnapshotCourseData(portfolio, this.db.settings);
 
     // A programme change affects today's result only. Keep earlier days on
     // their original scales so AP points and IB levels never share a curve.
@@ -3385,7 +3618,16 @@ class StoreCore {
     const snaps = this.db.snapshots || [];
     const today = snaps.find((s) => s.dayKey === dayKey);
     if (today || portfolio.primaryGpa !== null || Object.keys(coursePercents).length) {
-      const snap = { at: nowIso, dayKey, profileId, weightedGpa, unweightedGpa, coursePercents };
+      const snap = {
+        at: nowIso,
+        dayKey,
+        profileId,
+        weightedGpa,
+        unweightedGpa,
+        coursePercents,
+        courseGpas,
+        courseGroups,
+      };
       this.db.snapshots = dedupeSnapshotsByDay([...snaps, snap], this.db.settings).snapshots;
     }
     return portfolio;
@@ -3513,7 +3755,8 @@ class StoreCore {
       next.messages = [];
       next.messagesSyncedAt = null;
     }
-    const newMessageCount = mergeMessages(next, payload.messages, nowIso);
+    const addedMessages = [];
+    const newMessageCount = mergeMessages(next, payload.messages, nowIso, addedMessages);
     next.timetable = mergeSyncedTimetable(next.timetable, payload, next.courses, this.db.settings.bellSchedule, nowIso);
     if (payload.attendance && (payload.attendance.overallRate !== null || payload.attendance.present > 0 || payload.attendance.byCourse?.length > 0)) {
       next.attendance = payload.attendance;
@@ -3579,6 +3822,42 @@ class StoreCore {
       lessons: entries.filter((e) => e.start || e.period).length,
     };
 
+    // 供扩展后台生成桌面提醒：只收集成绩/评语变化和新增消息摘要，不含新任务等噪声事件。
+    const notifications = [];
+    if (!isSwitchingFromNonLive) {
+      const courseNameById = new Map((next.courses || []).map((c) => [String(c.id), c.name || '']));
+      let gradeCount = 0;
+      for (const event of newEvents) {
+        if (!event || !GRADE_EVENT_TYPES.has(event.type)) continue;
+        if (gradeCount >= 20) break;
+        gradeCount += 1;
+        notifications.push({
+          kind: 'grade',
+          type: event.type,
+          title: event.title || '成绩更新',
+          detail: event.detail || '',
+          courseId: event.courseId ? String(event.courseId) : '',
+          courseName: event.courseId ? (courseNameById.get(String(event.courseId)) || '') : '',
+          taskId: event.taskId ? String(event.taskId) : '',
+          url: event.url || '',
+        });
+      }
+      let messageCount = 0;
+      for (const message of addedMessages) {
+        if (messageCount >= 20) break;
+        messageCount += 1;
+        notifications.push({
+          kind: 'message',
+          type: 'new_message',
+          title: message.title || '新消息',
+          detail: message.detail || '',
+          courseId: message.courseId ? String(message.courseId) : '',
+          courseName: message.courseId ? (courseNameById.get(String(message.courseId)) || '') : '',
+          url: message.url || '',
+        });
+      }
+    }
+
     const portfolio = this.recalculateLatestSnapshot(nowIso);
     healDbInPlace(this.db, nowDate);
     this.save();
@@ -3589,6 +3868,7 @@ class StoreCore {
       courseCount: next.courses.length,
       taskCount: next.tasks.length,
       newEventsCount: newEvents.length + newMessageCount,
+      notifications,
       unreadCount: buildInbox(this.db).filter((item) => !item.read).length,
       weightedGpa: portfolio.weightedGpa,
       unweightedGpa: portfolio.unweightedGpa,
@@ -3721,13 +4001,23 @@ class StoreCore {
         read: false,
       },
     ];
-    this.db.snapshots = [
-      { at: new Date(Date.now() - 86400000 * 28).toISOString(), weightedGpa: 4.18, unweightedGpa: 3.92, coursePercents: { '10000101': 92.4, '10000102': 90.8 } },
-      { at: new Date(Date.now() - 86400000 * 21).toISOString(), weightedGpa: 4.22, unweightedGpa: 3.95, coursePercents: { '10000101': 93.1, '10000102': 91.2 } },
-      { at: new Date(Date.now() - 86400000 * 14).toISOString(), weightedGpa: 4.25, unweightedGpa: 3.98, coursePercents: { '10000101': 93.5, '10000102': 91.8 } },
-      { at: new Date(Date.now() - 86400000 * 7).toISOString(), weightedGpa: 4.28, unweightedGpa: 4.01, coursePercents: { '10000101': 93.8, '10000102': 92.1 } },
-      { at: nowIso, weightedGpa: 4.31, unweightedGpa: 4.03, coursePercents: { '10000101': 94.0, '10000102': 92.4 } },
+    const sampleSnapshots = [
+      { at: new Date(Date.now() - 86400000 * 28).toISOString(), weightedGpa: 4.18, unweightedGpa: 3.92 },
+      { at: new Date(Date.now() - 86400000 * 21).toISOString(), weightedGpa: 4.22, unweightedGpa: 3.95 },
+      { at: new Date(Date.now() - 86400000 * 14).toISOString(), weightedGpa: 4.25, unweightedGpa: 3.98 },
+      { at: new Date(Date.now() - 86400000 * 7).toISOString(), weightedGpa: 4.28, unweightedGpa: 4.01 },
+      { at: nowIso, weightedGpa: 4.31, unweightedGpa: 4.03 },
     ];
+    const sampleDrift = [-1.6, -0.9, -0.5, -0.2, 0];
+    this.db.snapshots = sampleSnapshots.map((snap, idx) => {
+      const coursePercents = {};
+      for (const course of sample.courses) {
+        const pct = toNum(course.overallPercent, null);
+        if (pct === null) continue;
+        coursePercents[course.id] = Math.round(Math.max(0, Math.min(100, pct + sampleDrift[idx])) * 10) / 10;
+      }
+      return { ...snap, coursePercents };
+    });
     this.db.lastSyncReport = {
       mode: 'sample_preview',
       syncedAt: nowIso,
@@ -4021,10 +4311,415 @@ function dispatchApiRequest(store, { method = 'GET', pathname = '/', body = {}, 
 }
 };
 
+__mbpMods["shared/schedule.js"] = function(__mbpReq, __mbpExports) {
+'use strict';
+Object.defineProperty(__mbpExports, "toDayKey", { enumerable: true, configurable: true, get: () => toDayKey });
+Object.defineProperty(__mbpExports, "resolveClassNow", { enumerable: true, configurable: true, get: () => resolveClassNow });
+Object.defineProperty(__mbpExports, "classReminderKey", { enumerable: true, configurable: true, get: () => classReminderKey });
+Object.defineProperty(__mbpExports, "upcomingClassReminders", { enumerable: true, configurable: true, get: () => upcomingClassReminders });
+Object.defineProperty(__mbpExports, "buildWeekTimetable", { enumerable: true, configurable: true, get: () => buildWeekTimetable });
+Object.defineProperty(__mbpExports, "summarizeAttendance", { enumerable: true, configurable: true, get: () => summarizeAttendance });
+Object.defineProperty(__mbpExports, "DEFAULT_CLASS_REMINDER_LEAD_MINUTES", { enumerable: true, configurable: true, get: () => DEFAULT_CLASS_REMINDER_LEAD_MINUTES });
+Object.defineProperty(__mbpExports, "MAX_NATURAL_BREAK_MINUTES", { enumerable: true, configurable: true, get: () => MAX_NATURAL_BREAK_MINUTES });
+
+/**
+ * 课表解析与下节课倒计时模块
+ */
+const { roundTo } = __mbpReq("shared/grading.js");
+
+const WD_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const pad2 = (n) => String(n).padStart(2, '0');
+
+function toDayKey(d) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (!Number.isFinite(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+}
+
+function toShortDate(d) {
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function addLocalDays(d, offset) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset);
+}
+
+function toMin(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(hhmm || '').trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function fmtDelta(mins) {
+  const m = Math.max(0, Math.round(mins));
+  if (m < 60) return `${m} 分钟后`;
+  const h = Math.floor(m / 60);
+  const r = m % 60;
+  return r > 0 ? `${h}小时${r}分后` : `${h}小时后`;
+}
+
+const __mbpRe0 = __mbpReq("shared/timetable.js");
+Object.defineProperty(__mbpExports, "parseRichTimetableSlot", { enumerable: true, configurable: true, get: () => __mbpRe0.parseRichTimetableSlot });
+
+function makeAttachTime(bellSchedule = []) {
+  const list = Array.isArray(bellSchedule) ? bellSchedule : [];
+  return (s) => {
+    const hasExplicitStart = Boolean(s.start);
+    const hasPeriod = s.period !== null && s.period !== undefined && String(s.period).trim() !== '';
+    let bell = null;
+    if (hasExplicitStart) {
+      bell = list.find((b) => b && b.start === s.start) || null;
+    } else if (hasPeriod) {
+      bell = list.find((b) => b && String(b.period) === String(s.period)) || null;
+    }
+    const start = s.start || bell?.start || '';
+    const end = s.end || bell?.end || '';
+    const period = bell && hasExplicitStart ? String(bell.period) : (s.period ?? '');
+    return { ...s, period, start, end, startMin: toMin(start), endMin: toMin(end) };
+  };
+}
+
+function resolveDayClasses(timetable, date, attachTime) {
+  const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];
+  const isRotating = datedEvents.length > 0;
+  if (isRotating) {
+    const dayKey = toDayKey(date);
+    return datedEvents
+      .filter((s) => s && s.date === dayKey)
+      .map(attachTime)
+      .sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
+  }
+  const slots = Array.isArray(timetable?.slots) ? timetable.slots : [];
+  const wd = date.getDay();
+  return slots
+    .filter((s) => s && Number(s.weekday) === wd)
+    .map(attachTime)
+    .sort((a, b) => (a.startMin ?? 9999) - (b.startMin ?? 9999));
+}
+
+function resolveClassNow(timetable = {}, bellSchedule = [], now = new Date()) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];
+  const slots = Array.isArray(timetable?.slots) ? timetable.slots : [];
+  const isRotating = datedEvents.length > 0;
+  const hasAny = isRotating || slots.length > 0;
+  const attachTime = makeAttachTime(bellSchedule);
+
+  const todayWd = nowDate.getDay();
+  const todayDayKey = toDayKey(nowDate);
+  const nowMin = nowDate.getHours() * 60 + nowDate.getMinutes();
+
+  const today = resolveDayClasses(timetable, nowDate, attachTime);
+  const todayDayLabel = today.find((s) => s.dayLabel)?.dayLabel || '';
+
+  let current = null;
+  let next = null;
+  for (const s of today) {
+    if (s.startMin === null || s.endMin === null) continue;
+    if (nowMin >= s.startMin && nowMin < s.endMin) {
+      const pct = Math.min(100, Math.max(0, Math.round(((nowMin - s.startMin) / (s.endMin - s.startMin)) * 100)));
+      current = { ...s, minutesLeft: s.endMin - nowMin, progress: pct };
+    } else if (s.startMin > nowMin && !next) {
+      next = { ...s, minutesUntil: s.startMin - nowMin, countdown: fmtDelta(s.startMin - nowMin), isToday: true };
+    }
+  }
+
+  if (!next && hasAny) {
+    const maxLookahead = isRotating ? 14 : 7;
+    for (let off = 1; off <= maxLookahead; off++) {
+      const d = addLocalDays(nowDate, off);
+      const daySlots = resolveDayClasses(timetable, d, attachTime).filter((s) => s.startMin !== null);
+      if (daySlots.length > 0) {
+        const first = daySlots[0];
+        const wd = d.getDay();
+        const dayPrefix = off === 1 ? '明天' : (off <= 6 ? WD_ZH[wd] : `${toShortDate(d)} ${WD_ZH[wd]}`);
+        next = {
+          ...first,
+          countdown: `${dayPrefix} ${first.start}`,
+          isToday: false,
+        };
+        break;
+      }
+    }
+  }
+
+  let tomorrowDate = addLocalDays(nowDate, 1);
+  let tomorrow = [];
+  let tomorrowOff = 1;
+  if (hasAny) {
+    for (let off = 1; off <= 7; off++) {
+      const d = addLocalDays(nowDate, off);
+      const classes = resolveDayClasses(timetable, d, attachTime);
+      if (classes.length > 0) {
+        tomorrowDate = d;
+        tomorrow = classes;
+        tomorrowOff = off;
+        break;
+      }
+    }
+  }
+  const tomorrowDayKey = toDayKey(tomorrowDate);
+  const tomorrowDayLabel = tomorrow.find((s) => s.dayLabel)?.dayLabel || '';
+  const tomorrowPrefix = tomorrowOff === 1 ? '明天' : '下个上课日';
+  const tomorrowHeading = `${tomorrowPrefix} · ${WD_ZH[tomorrowDate.getDay()]} ${toShortDate(tomorrowDate)}`;
+
+  return {
+    today,
+    current,
+    next,
+    weekdayZh: WD_ZH[todayWd],
+    isRotating,
+    todayDayKey,
+    todayDayLabel,
+    tomorrow,
+    tomorrowDayKey,
+    tomorrowDayLabel,
+    tomorrowHeading,
+  };
+}
+
+const DEFAULT_CLASS_REMINDER_LEAD_MINUTES = 5;
+// 午休等长间隔不算“刚下课”，回退为课前 N 分钟提醒。
+const MAX_NATURAL_BREAK_MINUTES = 30;
+
+function formatMinutesOfDay(totalMin) {
+  const mins = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  return `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+}
+
+function localDateTime(date, minutesOfDay) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, minutesOfDay, 0, 0);
+}
+
+function classReminderKey(dayKey, lesson, triggerMinute) {
+  const identity = lesson.courseId || lesson.courseCode || lesson.courseName || '';
+  return `${dayKey}|${lesson.startMin}|${identity}|${triggerMinute}`;
+}
+
+/**
+ * 列出从 now 起（含当天未开始的课）未来若干天内每节课的提醒时刻。
+ * mode = 'before'：上课前 leadMinutes 分钟；
+ * mode = 'break'：取当天上一节课的 end（自然课间），当天第一节或间隔超过
+ * MAX_NATURAL_BREAK_MINUTES 时回退为上课前 leadMinutes 分钟。
+ */
+function upcomingClassReminders(timetable = {}, bellSchedule = [], options = {}, now = new Date(), lookaheadDays = 14) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  if (!Number.isFinite(nowMs)) return [];
+  const rawLead = Number(options.leadMinutes);
+  const lead = Number.isFinite(rawLead)
+    ? Math.max(1, Math.min(60, Math.round(rawLead)))
+    : DEFAULT_CLASS_REMINDER_LEAD_MINUTES;
+  const classMode = options.classMode === 'before' ? 'before' : 'break';
+  const days = Math.max(1, Math.min(31, Number(lookaheadDays) || 14));
+  const hasDated = Array.isArray(timetable?.datedEvents) && timetable.datedEvents.length > 0;
+  const hasSlots = Array.isArray(timetable?.slots) && timetable.slots.length > 0;
+  if (!hasDated && !hasSlots) return [];
+  const attachTime = makeAttachTime(Array.isArray(bellSchedule) ? bellSchedule : []);
+  const out = [];
+
+  for (let off = 0; off <= days; off++) {
+    const dayDate = addLocalDays(nowDate, off);
+    const dayKey = toDayKey(dayDate);
+    const classes = resolveDayClasses(timetable, dayDate, attachTime)
+      .filter((s) => s && s.startMin !== null && s.startMin >= 0 && s.startMin < 24 * 60);
+    for (let i = 0; i < classes.length; i++) {
+      const lesson = classes[i];
+      const classStartAt = localDateTime(dayDate, lesson.startMin).getTime();
+      if (classStartAt <= nowMs) continue;
+      const prev = i > 0 ? classes[i - 1] : null;
+      const naturalBreak = classMode === 'break' && prev && prev.endMin !== null
+        && prev.endMin <= lesson.startMin
+        && (lesson.startMin - prev.endMin) <= MAX_NATURAL_BREAK_MINUTES;
+      const triggerMin = naturalBreak ? prev.endMin : lesson.startMin - lead;
+      const reminderAt = localDateTime(dayDate, triggerMin).getTime();
+      out.push({
+        key: classReminderKey(dayKey, lesson, triggerMin),
+        dayKey,
+        mode: classMode,
+        trigger: naturalBreak ? 'break' : 'before',
+        reminderMin: triggerMin,
+        reminderTime: formatMinutesOfDay(triggerMin),
+        reminderAt,
+        classStartAt,
+        lesson,
+      });
+    }
+  }
+
+  out.sort((a, b) => a.reminderAt - b.reminderAt || a.classStartAt - b.classStartAt);
+  return out;
+}
+
+function buildWeekTimetable(timetable = {}, bellSchedule = [], now = new Date(), weekOffset = 0) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];
+  const isRotating = datedEvents.length > 0;
+  const attachTime = makeAttachTime(bellSchedule);
+  const todayKey = toDayKey(nowDate);
+
+  const dow = nowDate.getDay();
+  const baseToMonday = dow === 6 ? 2 : (dow === 0 ? 1 : 1 - dow);
+  const shiftDays = baseToMonday + (Number(weekOffset) || 0) * 7;
+  const monday = addLocalDays(nowDate, shiftDays);
+  const friday = addLocalDays(monday, 4);
+  const rangeLabel = `${toShortDate(monday)} – ${toShortDate(friday)}`;
+
+  const days = [];
+  for (let i = 0; i < 5; i++) {
+    const d = addLocalDays(monday, i);
+    const dayKey = toDayKey(d);
+    const classes = resolveDayClasses(timetable, d, attachTime);
+    const items = classes.map((s) => ({
+      courseName: s.courseName || '',
+      courseId: s.courseId || '',
+      start: s.start || '',
+      end: s.end || '',
+      period: s.period ?? '',
+      room: s.room || '',
+      teacher: s.teacher || '',
+      dayLabel: s.dayLabel || '',
+    }));
+    days.push({
+      dayKey,
+      weekday: d.getDay(),
+      weekdayZh: WD_ZH[d.getDay()],
+      shortDate: toShortDate(d),
+      isToday: dayKey === todayKey,
+      dayLabel: items.find((item) => item.dayLabel)?.dayLabel || '',
+      items,
+    });
+  }
+
+  return { rangeLabel, isRotating, days };
+}
+
+function summarizeAttendance(att = {}, threshold = 92) {
+  const present = Number(att.present) || 0;
+  const absent = Number(att.absent) || 0;
+  const late = Number(att.late) || 0;
+  const excused = Number(att.excused) || 0;
+  const total = present + absent + late + excused;
+  const rate = att.overallRate !== null && att.overallRate !== undefined
+    ? Number(att.overallRate)
+    : (total > 0 ? roundTo(((present + excused) / total) * 100, 1) : null);
+  return {
+    present,
+    absent,
+    late,
+    excused,
+    rate,
+    isWarning: rate !== null && rate < threshold,
+    byCourse: att.byCourse || [],
+  };
+}
+};
+
+__mbpMods["shared/clock.js"] = function(__mbpReq, __mbpExports) {
+'use strict';
+Object.defineProperty(__mbpExports, "normalizeClockOffsetMs", { enumerable: true, configurable: true, get: () => normalizeClockOffsetMs });
+Object.defineProperty(__mbpExports, "computeClockOffsetMs", { enumerable: true, configurable: true, get: () => computeClockOffsetMs });
+Object.defineProperty(__mbpExports, "parseHttpDateMs", { enumerable: true, configurable: true, get: () => parseHttpDateMs });
+Object.defineProperty(__mbpExports, "computeHttpDateOffsetMs", { enumerable: true, configurable: true, get: () => computeHttpDateOffsetMs });
+Object.defineProperty(__mbpExports, "parseTimeApiServerMs", { enumerable: true, configurable: true, get: () => parseTimeApiServerMs });
+Object.defineProperty(__mbpExports, "getLocalTimeZoneLabel", { enumerable: true, configurable: true, get: () => getLocalTimeZoneLabel });
+Object.defineProperty(__mbpExports, "CLOCK_REFRESH_MS", { enumerable: true, configurable: true, get: () => CLOCK_REFRESH_MS });
+Object.defineProperty(__mbpExports, "MAX_CLOCK_OFFSET_MS", { enumerable: true, configurable: true, get: () => MAX_CLOCK_OFFSET_MS });
+Object.defineProperty(__mbpExports, "HTTP_DATE_MID_SECOND_MS", { enumerable: true, configurable: true, get: () => HTTP_DATE_MID_SECOND_MS });
+Object.defineProperty(__mbpExports, "PUBLIC_TIME_SOURCES", { enumerable: true, configurable: true, get: () => PUBLIC_TIME_SOURCES });
+
+/**
+ * 精准校时与公开授时源解析（纯函数，供扩展后台与测试共享）
+ *
+ * 约定：offsetMs = 网络准确时间 − 本机系统时间。
+ * 运行时用 Date.now() + offsetMs 得到校正后的当前时间。
+ */
+const CLOCK_REFRESH_MS = 6 * 60 * 60 * 1000;
+const MAX_CLOCK_OFFSET_MS = 24 * 60 * 60 * 1000;
+const HTTP_DATE_MID_SECOND_MS = 500;
+
+const PUBLIC_TIME_SOURCES = [
+  {
+    id: 'timeapi.io',
+    label: 'timeapi.io 授时',
+    url: 'https://timeapi.io/api/Time/current/zone?timeZone=UTC',
+    timeoutMs: 2500,
+  },
+  {
+    id: 'worldtimeapi.org',
+    label: 'worldtimeapi.org 授时',
+    url: 'https://worldtimeapi.org/api/ip',
+    timeoutMs: 2500,
+  },
+  {
+    id: 'taobao',
+    label: '淘宝授时接口',
+    url: 'https://api.m.taobao.com/rest/api3.do?api=mtop.common.getTimestamp',
+    timeoutMs: 2500,
+  },
+];
+
+function normalizeClockOffsetMs(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-MAX_CLOCK_OFFSET_MS, Math.min(MAX_CLOCK_OFFSET_MS, Math.round(n)));
+}
+
+// 以请求往返的中点作为本机采样时刻，抵消一部分网络延迟。
+function computeClockOffsetMs(startedMs, serverMs, endedMs) {
+  const isValid = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
+  if (![startedMs, serverMs, endedMs].every(isValid)) return null;
+  return normalizeClockOffsetMs(Number(serverMs) - (Number(startedMs) + Number(endedMs)) / 2);
+}
+
+function parseHttpDateMs(raw) {
+  const t = Date.parse(String(raw || ''));
+  return Number.isFinite(t) ? t : null;
+}
+
+// HTTP Date 头通常只精确到整秒，按该秒的中点（+500ms）估算。
+function computeHttpDateOffsetMs(rawDate, startedMs, endedMs) {
+  const serverSecMs = parseHttpDateMs(rawDate);
+  if (serverSecMs === null) return null;
+  return computeClockOffsetMs(startedMs, serverSecMs + HTTP_DATE_MID_SECOND_MS, endedMs);
+}
+
+function parseTimeApiServerMs(sourceId, json) {
+  if (!json || typeof json !== 'object') return null;
+  if (sourceId === 'timeapi.io') {
+    const raw = String(json.dateTime || '').trim();
+    if (!raw) return null;
+    const iso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw}Z`;
+    const t = Date.parse(iso);
+    return Number.isFinite(t) ? t : null;
+  }
+  if (sourceId === 'worldtimeapi.org') {
+    const sec = Number(json.unixtime);
+    return Number.isFinite(sec) ? sec * 1000 + HTTP_DATE_MID_SECOND_MS : null;
+  }
+  if (sourceId === 'taobao') {
+    const t = Number(json?.data?.t);
+    return Number.isFinite(t) ? t : null;
+  }
+  return null;
+}
+
+function getLocalTimeZoneLabel() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  } catch {
+    return '';
+  }
+}
+};
+
 __mbpMods["extension/background-src.js"] = function(__mbpReq, __mbpExports) {
 'use strict';
 Object.defineProperty(__mbpExports, "triggerActiveSync", { enumerable: true, configurable: true, get: () => triggerActiveSync });
 Object.defineProperty(__mbpExports, "isAllowedMbUrl", { enumerable: true, configurable: true, get: () => isAllowedMbUrl });
+Object.defineProperty(__mbpExports, "syncClock", { enumerable: true, configurable: true, get: () => syncClock });
+Object.defineProperty(__mbpExports, "scheduleClassReminder", { enumerable: true, configurable: true, get: () => scheduleClassReminder });
+Object.defineProperty(__mbpExports, "notificationRouteHash", { enumerable: true, configurable: true, get: () => notificationRouteHash });
 
 /**
  * ManageBac+ Collector Service Worker 源码 (MV3)
@@ -4038,6 +4733,8 @@ Object.defineProperty(__mbpExports, "isAllowedMbUrl", { enumerable: true, config
  */
 
 const { StoreCore, dispatchApiRequest } = __mbpReq("shared/store-core.js");
+const { upcomingClassReminders } = __mbpReq("shared/schedule.js");
+const { CLOCK_REFRESH_MS, PUBLIC_TIME_SOURCES, computeClockOffsetMs, computeHttpDateOffsetMs, getLocalTimeZoneLabel, normalizeClockOffsetMs, parseTimeApiServerMs } = __mbpReq("shared/clock.js");
 
 const VERSION = typeof EXT_VERSION !== 'undefined' ? EXT_VERSION : '0.6.1';
 const WEB_API = 'http://127.0.0.1:4321';
@@ -4048,6 +4745,25 @@ const AUTO_SYNC_ALARM = 'mbp_auto_sync';
 const DEFAULT_AUTO_SYNC_INTERVAL_SEC = 60;
 const DB_STORAGE_KEY = 'mbp_db_v1';
 const DB_REV_KEY = 'mbp_db_rev';
+const CLOCK_SYNC_KEY = 'mbp_clock_sync';
+const NOTIFY_CONFIG_KEY = 'mbp_notify_config';
+const NOTIFY_BASELINE_KEY = 'mbp_notify_baseline_pending';
+const CLASS_REMINDER_NOTIFIED_KEY = 'mbp_class_reminder_notified';
+const NEXT_CLASS_REMINDER_KEY = 'mbp_next_class_reminder';
+const CLOCK_SYNC_ALARM = 'mbp_clock_sync';
+const CLASS_REMINDER_ALARM = 'mbp_class_reminder';
+const CLOCK_SYNC_PERIOD_MINUTES = 360;
+const CLOCK_FETCH_TIMEOUT_MS = 2500;
+// Chrome 会限制过短的闹钟间隔；30 秒内的提醒直接立即触发。
+const CLASS_REMINDER_MIN_LEAD_MS = 30000;
+const DEFAULT_NOTIFY_CONFIG = {
+  enabled: true,
+  classReminder: true,
+  classMode: 'break',
+  leadMinutes: 5,
+  messageAlert: true,
+  gradeAlert: true,
+};
 
 let bgSweepInProgress = false;
 let bgSweepTabId = null;
@@ -4086,6 +4802,381 @@ function withExtStore(reason, fn) {
   });
   storeQueue = task.catch(() => {});
   return task;
+}
+
+/* ==================== 桌面提醒、精准校时与课表提醒 ==================== */
+
+async function storageGet(keys) {
+  try {
+    if (!chrome.storage?.local?.get) return {};
+    return (await chrome.storage.local.get(Array.isArray(keys) ? keys : [keys])) || {};
+  } catch {
+    return {};
+  }
+}
+
+async function storageSet(patch) {
+  try {
+    if (!chrome.storage?.local?.set) return;
+    await chrome.storage.local.set(patch);
+  } catch { /* ignore */ }
+}
+
+function normalizeNotifyConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawLead = Number(src.leadMinutes);
+  const leadMinutes = Number.isFinite(rawLead)
+    ? Math.max(1, Math.min(60, Math.round(rawLead)))
+    : DEFAULT_NOTIFY_CONFIG.leadMinutes;
+  return {
+    enabled: src.enabled !== false,
+    classReminder: src.classReminder !== false,
+    classMode: src.classMode === 'before' ? 'before' : 'break',
+    leadMinutes,
+    messageAlert: src.messageAlert !== false,
+    gradeAlert: src.gradeAlert !== false,
+  };
+}
+
+async function getNotifyConfig() {
+  const data = await storageGet([NOTIFY_CONFIG_KEY]);
+  return normalizeNotifyConfig(data[NOTIFY_CONFIG_KEY]);
+}
+
+async function readClockState() {
+  const data = await storageGet([CLOCK_SYNC_KEY]);
+  const raw = data[CLOCK_SYNC_KEY] && typeof data[CLOCK_SYNC_KEY] === 'object' ? data[CLOCK_SYNC_KEY] : {};
+  return {
+    offsetMs: normalizeClockOffsetMs(raw.offsetMs),
+    syncedAt: typeof raw.syncedAt === 'string' ? raw.syncedAt : null,
+    source: typeof raw.source === 'string' ? raw.source : '',
+  };
+}
+
+async function readSchoolOriginFromStorage() {
+  const data = await storageGet([DB_STORAGE_KEY]);
+  const db = data[DB_STORAGE_KEY];
+  const raw = String(db?.settings?.schoolOrigin || db?.dataset?.schoolOrigin || '').trim().replace(/\/+$/, '');
+  return raw && isAllowedMbUrl(`${raw}/`) ? raw : '';
+}
+
+async function sampleSchoolServerTime(origin) {
+  if (typeof fetch !== 'function' || !origin) return null;
+  const attempts = [
+    { url: `${origin}/`, method: 'HEAD' },
+    { url: `${origin}/student`, method: 'GET' },
+  ];
+  let host = '';
+  try { host = new URL(origin).hostname; } catch { host = origin; }
+  for (const attempt of attempts) {
+    const started = Date.now();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller && typeof setTimeout === 'function'
+      ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, CLOCK_FETCH_TIMEOUT_MS)
+      : null;
+    try {
+      const resp = await fetch(attempt.url, {
+        method: attempt.method,
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'follow',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const ended = Date.now();
+      let respDate = '';
+      try { respDate = resp?.headers?.get?.('date') || ''; } catch { respDate = ''; }
+      try { resp?.body?.cancel?.(); } catch { /* ignore */ }
+      const offsetMs = computeHttpDateOffsetMs(respDate, started, ended);
+      if (offsetMs !== null) {
+        return { offsetMs, source: `ManageBac 学校服务器 (${host})` };
+      }
+    } catch { /* try next attempt */ } finally {
+      if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function samplePublicTimeSource(source) {
+  if (typeof fetch !== 'function') return null;
+  const started = Date.now();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller && typeof setTimeout === 'function'
+    ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, source.timeoutMs || CLOCK_FETCH_TIMEOUT_MS)
+    : null;
+  try {
+    const resp = await fetch(source.url, {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'omit',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!resp?.ok) return null;
+    const json = await resp.json();
+    const ended = Date.now();
+    const serverMs = parseTimeApiServerMs(source.id, json);
+    const offsetMs = computeClockOffsetMs(started, serverMs, ended);
+    if (offsetMs === null) return null;
+    return { offsetMs, source: source.label };
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+  }
+}
+
+let clockSyncInFlight = null;
+async function syncClock(force = false) {
+  const current = await readClockState();
+  const syncedMs = current.syncedAt ? Date.parse(current.syncedAt) : NaN;
+  if (!force && Number.isFinite(syncedMs) && Date.now() - syncedMs < CLOCK_REFRESH_MS) {
+    return { ok: true, skipped: true, clock: current };
+  }
+  if (clockSyncInFlight) return clockSyncInFlight;
+  clockSyncInFlight = (async () => {
+    let sample = null;
+    const schoolOrigin = await readSchoolOriginFromStorage();
+    if (schoolOrigin) sample = await sampleSchoolServerTime(schoolOrigin);
+    if (!sample) {
+      for (const source of PUBLIC_TIME_SOURCES) {
+        sample = await samplePublicTimeSource(source);
+        if (sample) break;
+      }
+    }
+    if (!sample) return { ok: false, clock: current, reason: 'no_time_source' };
+    const next = {
+      offsetMs: normalizeClockOffsetMs(sample.offsetMs),
+      syncedAt: new Date().toISOString(),
+      source: sample.source,
+      timezone: getLocalTimeZoneLabel(),
+    };
+    await storageSet({ [CLOCK_SYNC_KEY]: next });
+    return { ok: true, synced: true, clock: next, source: sample.source };
+  })();
+  try {
+    return await clockSyncInFlight;
+  } finally {
+    clockSyncInFlight = null;
+  }
+}
+
+function createDesktopNotification(id, options) {
+  try {
+    if (!chrome.notifications?.create) return;
+    const result = chrome.notifications.create(id, options);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function truncateNotificationText(raw, max = 180) {
+  const s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+// 通知 ID 形如 mbp:<grade|msg|class>:<时间戳>:<课程编号>，点击时据此决定跳转路由。
+function notificationRouteHash(notificationId) {
+  const m = /^mbp:(grade|msg|class):[^:]+(?::(.*))?$/.exec(String(notificationId || ''));
+  if (!m) return '#messages';
+  let target = '';
+  try { target = decodeURIComponent(m[2] || ''); } catch { target = ''; }
+  if (m[1] === 'class') return '#schedule';
+  if (m[1] === 'grade') return target ? `#course/${encodeURIComponent(target)}` : '#home';
+  return target ? `#messages/${encodeURIComponent(target)}` : '#messages';
+}
+
+function commonCourseId(items) {
+  const ids = new Set((items || []).map((item) => String(item?.courseId || '')).filter(Boolean));
+  return ids.size === 1 ? Array.from(ids)[0] : '';
+}
+
+function formatGradeNotificationBody(events) {
+  if (events.length === 1) {
+    const e = events[0];
+    return truncateNotificationText(`${e.title || '成绩更新'}${e.detail ? ` — ${e.detail}` : ''}`);
+  }
+  const titles = events.slice(0, 2).map((e) => e.title || '成绩更新').join('；');
+  return truncateNotificationText(`${events.length} 项成绩/评语更新：${titles}${events.length > 2 ? ' 等' : ''}`);
+}
+
+function formatMessageNotificationBody(messages) {
+  if (messages.length === 1) {
+    const m = messages[0];
+    const prefix = m.courseName ? `${m.courseName} · ` : '';
+    return truncateNotificationText(`${prefix}${m.title || '新消息'}${m.detail ? ` — ${m.detail}` : ''}`);
+  }
+  const first = messages[0];
+  return truncateNotificationText(`${first.title || '新消息'} 等 ${messages.length} 条新消息`);
+}
+
+async function notifyFromSyncResult(result) {
+  if (!result?.ok) return;
+  const cfg = await getNotifyConfig();
+  const baseline = await storageGet([NOTIFY_BASELINE_KEY]);
+  // 开启提醒后的第一次同步只建立基线，不补弹历史差异。
+  if (baseline[NOTIFY_BASELINE_KEY]) {
+    await storageSet({ [NOTIFY_BASELINE_KEY]: false });
+    return;
+  }
+  if (!cfg.enabled) return;
+  const items = Array.isArray(result.notifications) ? result.notifications : [];
+  if (!items.length) return;
+  const ts = Date.now();
+  const iconUrl = chrome.runtime?.getURL?.('icons/icon128.png') || '';
+
+  if (cfg.gradeAlert) {
+    const grades = items.filter((item) => item && item.kind === 'grade');
+    if (grades.length) {
+      const targetCourse = commonCourseId(grades);
+      createDesktopNotification(`mbp:grade:${ts}:${encodeURIComponent(targetCourse)}`, {
+        type: 'basic',
+        iconUrl,
+        title: grades.length > 1 ? `ManageBac+ · ${grades.length} 项成绩更新` : 'ManageBac+ · 成绩更新',
+        message: formatGradeNotificationBody(grades),
+        priority: 2,
+      });
+    }
+  }
+  if (cfg.messageAlert) {
+    const messages = items.filter((item) => item && item.kind === 'message');
+    if (messages.length) {
+      const targetCourse = commonCourseId(messages);
+      createDesktopNotification(`mbp:msg:${ts}:${encodeURIComponent(targetCourse)}`, {
+        type: 'basic',
+        iconUrl,
+        title: messages.length > 1 ? `ManageBac+ · ${messages.length} 条新消息` : 'ManageBac+ · 新消息',
+        message: formatMessageNotificationBody(messages),
+        priority: 2,
+      });
+    }
+  }
+}
+
+function pruneNotifiedReminders(map) {
+  const entries = Object.entries(map || {})
+    .filter(([key, value]) => key && Number.isFinite(Number(value)))
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .slice(0, 80);
+  return Object.fromEntries(entries);
+}
+
+async function readNotifiedReminderMap() {
+  const data = await storageGet([CLASS_REMINDER_NOTIFIED_KEY]);
+  const raw = data[CLASS_REMINDER_NOTIFIED_KEY];
+  if (!raw || typeof raw !== 'object') return {};
+  const cutoff = Date.now() - 4 * 24 * 3600 * 1000;
+  const kept = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const t = Number(value);
+    if (key && Number.isFinite(t) && t >= cutoff) kept[key] = t;
+  }
+  return pruneNotifiedReminders(kept);
+}
+
+async function clearClassReminderAlarm() {
+  try {
+    if (!chrome.alarms?.clear) return;
+    const res = chrome.alarms.clear(CLASS_REMINDER_ALARM);
+    if (res && typeof res.catch === 'function') await res.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function fireClassReminder(entry, nowMs) {
+  const lesson = entry.lesson || {};
+  const minutesLeft = Math.max(0, Math.round((entry.classStartAt - nowMs) / 60000));
+  const courseName = lesson.courseName || '下一节课';
+  const room = lesson.room ? ` · ${lesson.room}` : '';
+  const teacher = lesson.teacher ? `（${lesson.teacher}）` : '';
+  const whenText = minutesLeft <= 0 ? '即将开始' : `还有 ${minutesLeft} 分钟`;
+  const startText = lesson.start || entry.reminderTime;
+  const triggerNote = entry.trigger === 'break' ? '刚下课提醒' : '课前提醒';
+  createDesktopNotification(`mbp:class:${Date.now()}:`, {
+    type: 'basic',
+    iconUrl: chrome.runtime?.getURL?.('icons/icon128.png') || '',
+    title: `ManageBac+ · 上课提醒 · ${triggerNote}`,
+    message: truncateNotificationText(`${courseName}${room}${teacher} · ${startText} 上课（${whenText}）`),
+    priority: 2,
+    requireInteraction: true,
+  });
+}
+
+let reminderQueue = Promise.resolve();
+
+async function runClassReminderTick() {
+  if (!chrome.alarms?.create) return null;
+  const cfg = await getNotifyConfig();
+  if (!cfg.enabled || !cfg.classReminder) {
+    await clearClassReminderAlarm();
+    await storageSet({ [NEXT_CLASS_REMINDER_KEY]: null });
+    return null;
+  }
+  const clock = await readClockState();
+  const nowMs = Date.now() + clock.offsetMs;
+  const nowDate = new Date(nowMs);
+  const [dbData, notified] = await Promise.all([
+    storageGet([DB_STORAGE_KEY]),
+    readNotifiedReminderMap(),
+  ]);
+  const db = dbData[DB_STORAGE_KEY];
+  const entries = upcomingClassReminders(
+    db?.dataset?.timetable || {},
+    db?.settings?.bellSchedule || [],
+    { classMode: cfg.classMode, leadMinutes: cfg.leadMinutes },
+    nowDate,
+    14,
+  );
+  let next = entries.find((entry) => !notified[entry.key]);
+  let fired = 0;
+  while (next && next.reminderAt <= nowMs + CLASS_REMINDER_MIN_LEAD_MS && fired < 10) {
+    fireClassReminder(next, nowMs);
+    notified[next.key] = nowMs;
+    fired += 1;
+    next = entries.find((entry) => !notified[entry.key]);
+  }
+  if (fired > 0) {
+    await storageSet({ [CLASS_REMINDER_NOTIFIED_KEY]: pruneNotifiedReminders(notified) });
+  }
+  if (!next) {
+    await clearClassReminderAlarm();
+    await storageSet({ [NEXT_CLASS_REMINDER_KEY]: null });
+    return null;
+  }
+  const delayMs = Math.max(1000, next.reminderAt - nowMs);
+  try {
+    await chrome.alarms.create(CLASS_REMINDER_ALARM, { when: Date.now() + delayMs });
+  } catch { /* ignore */ }
+  const nextInfo = {
+    key: next.key,
+    reminderAt: next.reminderAt,
+    classStartAt: next.classStartAt,
+    reminderTime: next.reminderTime,
+    trigger: next.trigger,
+    courseId: next.lesson.courseId || '',
+    courseName: next.lesson.courseName || '',
+    room: next.lesson.room || '',
+    start: next.lesson.start || '',
+    end: next.lesson.end || '',
+    period: next.lesson.period ?? '',
+  };
+  await storageSet({ [NEXT_CLASS_REMINDER_KEY]: nextInfo });
+  return nextInfo;
+}
+
+function scheduleClassReminder() {
+  const task = reminderQueue.then(() => runClassReminderTick()).catch(() => null);
+  reminderQueue = task.catch(() => null);
+  return task;
+}
+
+async function ensureNotificationAlarms() {
+  if (!chrome.alarms?.create) return;
+  try {
+    const existing = await chrome.alarms.get?.(CLOCK_SYNC_ALARM);
+    if (existing?.periodInMinutes !== CLOCK_SYNC_PERIOD_MINUTES) {
+      await chrome.alarms.create(CLOCK_SYNC_ALARM, { periodInMinutes: CLOCK_SYNC_PERIOD_MINUTES });
+    }
+  } catch { /* ignore */ }
+  syncClock(false).then(() => scheduleClassReminder()).catch(() => {});
+  scheduleClassReminder().catch(() => {});
 }
 
 function clampIntervalSeconds(val) {
@@ -4223,16 +5314,11 @@ async function pushSync(payload, silent = false) {
   if (Number.isInteger(result?.unreadCount) || result?.newEventsCount > 0) {
     const count = result.unreadCount ?? result.newEventsCount;
     await chrome.action?.setBadgeText?.({ text: count ? String(count) : '' });
-    await chrome.action?.setBadgeBackgroundColor?.({ color: '#0D9488' });
-    if (result.newEventsCount > 0 && !silent && chrome.notifications?.create) {
-      chrome.notifications.create(`sync_${Date.now()}`, {
-        type: 'basic',
-        iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-        title: 'ManageBac+ 检测到新变动',
-        message: `有 ${result.newEventsCount} 条新动态，点击打开消息中心。`,
-      });
-    }
+    await chrome.action?.setBadgeBackgroundColor?.({ color: '#C84332' });
   }
+  // 自动同步与手动同步都可触发桌面提醒（silent 只影响采集器进度提示）。
+  await notifyFromSyncResult(result).catch(() => {});
+  scheduleClassReminder().catch(() => {});
 
   // 可选本地服务镜像：离线或超时静默忽略，永不影响纯扩展同步成功。
   let serverOnline = false;
@@ -4409,16 +5495,30 @@ async function sweepCoursesInBgTab(rawCourses) {
   }
 }
 
-chrome.runtime.onInstalled?.addListener(() => { ensureAutoSyncAlarm().catch(() => {}); });
-chrome.runtime.onStartup?.addListener(() => { ensureAutoSyncAlarm().catch(() => {}); });
+chrome.runtime.onInstalled?.addListener(() => {
+  ensureAutoSyncAlarm().catch(() => {});
+  ensureNotificationAlarms().catch(() => {});
+});
+chrome.runtime.onStartup?.addListener(() => {
+  ensureAutoSyncAlarm().catch(() => {});
+  ensureNotificationAlarms().catch(() => {});
+});
 ensureAutoSyncAlarm().catch(() => {});
+ensureNotificationAlarms().catch(() => {});
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
-  if (alarm?.name === AUTO_SYNC_ALARM && !bgSweepInProgress) await triggerActiveSync(true);
+  if (alarm?.name === AUTO_SYNC_ALARM && !bgSweepInProgress) {
+    await triggerActiveSync(true);
+  } else if (alarm?.name === CLASS_REMINDER_ALARM) {
+    await scheduleClassReminder();
+  } else if (alarm?.name === CLOCK_SYNC_ALARM) {
+    try { await syncClock(true); } catch { /* ignore */ }
+    await scheduleClassReminder();
+  }
 });
 
-chrome.notifications.onClicked.addListener(() => {
-  openWorkbench('#messages').catch(() => {});
+chrome.notifications?.onClicked?.addListener((notificationId) => {
+  openWorkbench(notificationRouteHash(notificationId)).catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -4461,6 +5561,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           return res;
         });
+        if (String(msg.method || 'GET').toUpperCase() !== 'GET') {
+          scheduleClassReminder().catch(() => {});
+        }
         sendResponse({
           ok: apiRes.status < 400,
           status: apiRes.status,
@@ -4504,6 +5607,54 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
         return;
       }
+      case 'GET_NOTIFY_CONFIG': {
+        const [cfg, clock, extra] = await Promise.all([
+          getNotifyConfig(),
+          readClockState(),
+          storageGet([NEXT_CLASS_REMINDER_KEY]),
+        ]);
+        sendResponse({
+          ok: true,
+          config: cfg,
+          clock: {
+            ...clock,
+            timezone: getLocalTimeZoneLabel(),
+            trueNowMs: Date.now() + clock.offsetMs,
+          },
+          nextReminder: extra[NEXT_CLASS_REMINDER_KEY] || null,
+        });
+        return;
+      }
+      case 'SET_NOTIFY_CONFIG': {
+        const before = await getNotifyConfig();
+        const next = normalizeNotifyConfig({
+          ...before,
+          ...(msg.config && typeof msg.config === 'object' ? msg.config : {}),
+        });
+        await storageSet({ [NOTIFY_CONFIG_KEY]: next });
+        if (!before.enabled && next.enabled) {
+          await storageSet({ [NOTIFY_BASELINE_KEY]: true });
+        }
+        if (!next.enabled) await clearClassReminderAlarm();
+        const nextReminder = await scheduleClassReminder();
+        sendResponse({ ok: true, config: next, nextReminder });
+        return;
+      }
+      case 'SYNC_CLOCK': {
+        const result = await syncClock(true);
+        const nextReminder = await scheduleClassReminder();
+        sendResponse({
+          ok: Boolean(result.ok),
+          reason: result.reason || '',
+          clock: {
+            ...result.clock,
+            timezone: getLocalTimeZoneLabel(),
+            trueNowMs: Date.now() + (result.clock?.offsetMs || 0),
+          },
+          nextReminder,
+        });
+        return;
+      }
       case 'GET_POPUP_STATE': {
         const [extHealth, serverHealth, local, cfg] = await Promise.all([
           withExtStore('popup', (s) => dispatchApiRequest(s, {
@@ -4519,7 +5670,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const extData = extHealth?.data || {};
         if (Number.isInteger(extData.unreadCount)) {
           await chrome.action?.setBadgeText?.({ text: extData.unreadCount ? String(extData.unreadCount) : '' });
-          await chrome.action?.setBadgeBackgroundColor?.({ color: '#0D9488' });
+          await chrome.action?.setBadgeBackgroundColor?.({ color: '#C84332' });
         }
         const prevLast = local?.mbp_last_result || {};
         const mergedLastResult = {

@@ -414,6 +414,14 @@ function parseCategoryRowEntry(row) {
     return null;
   }
 
+  const groupHint = clean(
+    row.getAttribute?.('data-gpa-group')
+      || row.getAttribute?.('data-category-group')
+      || row.getAttribute?.('data-assessment-group')
+      || row.getAttribute?.('data-major-minor')
+      || '',
+  );
+
   return {
     kind: 'category',
     category: {
@@ -422,6 +430,7 @@ function parseCategoryRowEntry(row) {
       weight,
       average: mark.percent,
       letter: mark.letter,
+      ...(groupHint ? { gpaGroup: groupHint } : {}),
     },
   };
 }
@@ -660,6 +669,12 @@ function extractCategoriesFromJsonData(root) {
           if (/^overall\b/i.test(name)) {
             extracted.push({ kind: 'overall', overallPercent: parsedScore.percent, overallLetter: letter });
           } else {
+            const groupValue = item.gpaGroup ?? item.gpa_group
+              ?? item.categoryGroup ?? item.category_group
+              ?? item.assessmentGroup ?? item.assessment_group
+              ?? item.group ?? '';
+            const isMajor = item.isMajor ?? item.is_major;
+            const isMinor = item.isMinor ?? item.is_minor;
             extracted.push({
               kind: 'category',
               category: {
@@ -668,6 +683,9 @@ function extractCategoriesFromJsonData(root) {
                 weight,
                 average: parsedScore.percent !== null && parsedScore.percent <= 150 ? parsedScore.percent : null,
                 letter: parseMarkAndPercent(letter).letter,
+                ...(groupValue ? { gpaGroup: clean(groupValue) } : {}),
+                ...(typeof isMajor === 'boolean' ? { isMajor } : {}),
+                ...(typeof isMinor === 'boolean' ? { isMinor } : {}),
               },
             });
           }

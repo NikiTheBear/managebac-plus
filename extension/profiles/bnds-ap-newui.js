@@ -17,6 +17,31 @@ import { classifyCourse } from '../shared/courses.js';
  */
 
 /**
+ * 2026–2027 学年 CNCC 课程官方 GPA 换算表（独立于 AP / PreAP / DD 的等级线）。
+ * 成绩单上地理 / 历史 / 政治以百分制呈现，按此表换算：
+ *   94.50–100 → A*  4.3
+ *   89.50–94.49 → A  4.15
+ *   84.50–89.49 → A- 4.0
+ *   69.50–84.49 → B  3.0
+ *   59.50–69.49 → C  2.0
+ *   0–59.49 → F     0.0
+ * 边界本身已是 .50，因此关闭通用规则里的「定级前四舍五入到整数」。
+ */
+const CNCC_2026_2027_SCALE = {
+  name: 'CNCC 2026–2027 学年 GPA',
+  maxGpa: 4.3,
+  roundToIntegerAtHalf: false,
+  bands: [
+    { label: 'A*', minPercent: 94.5, unweightedGpa: 4.3, color: '#059669' },
+    { label: 'A', minPercent: 89.5, unweightedGpa: 4.15, color: '#0D9488' },
+    { label: 'A-', minPercent: 84.5, unweightedGpa: 4.0, color: '#0284C7' },
+    { label: 'B', minPercent: 69.5, unweightedGpa: 3.0, color: '#2563EB' },
+    { label: 'C', minPercent: 59.5, unweightedGpa: 2.0, color: '#D97706' },
+    { label: 'F', minPercent: 0, unweightedGpa: 0.0, color: '#DC2626' },
+  ],
+};
+
+/**
  * 四套内置 GPA 规则模板（均可通过「设置」可视化编辑，也可从零按学校手册填空）
  */
 export const GPA_RULE_TEMPLATES = {
@@ -46,6 +71,9 @@ export const GPA_RULE_TEMPLATES = {
       preap: { label: 'PreAP', bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#2563EB' },
       dd:    { label: 'DD',    bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
+    },
+    trackScales: {
+      cncc: CNCC_2026_2027_SCALE,
     },
   },
   us_40: {
@@ -79,6 +107,7 @@ export const GPA_RULE_TEMPLATES = {
       dd:    { label: 'DD',    bonus: 0,   defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: 0,   defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
+    trackScales: {},
   },
   table_example: {
     name: '独立加权表范例',
@@ -110,6 +139,7 @@ export const GPA_RULE_TEMPLATES = {
       dd:    { label: 'DD',    bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: 0, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
+    trackScales: {},
   },
   blank_custom: {
     name: '空白填空模板（按官方手册填）',
@@ -141,6 +171,7 @@ export const GPA_RULE_TEMPLATES = {
       dd:    { label: 'DD',    bonus: null, defaultCredits: 1.0, includeInGpa: true, color: '#7C3AED' },
       cncc:  { label: 'CNCC',  bonus: null, defaultCredits: 1.0, includeInGpa: true, color: '#64748B' },
     },
+    trackScales: {},
   },
 };
 

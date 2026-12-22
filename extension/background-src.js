@@ -10,6 +10,16 @@
  */
 
 import { StoreCore, dispatchApiRequest } from '../shared/store-core.js';
+import { upcomingClassReminders } from '../shared/schedule.js';
+import {
+  CLOCK_REFRESH_MS,
+  PUBLIC_TIME_SOURCES,
+  computeClockOffsetMs,
+  computeHttpDateOffsetMs,
+  getLocalTimeZoneLabel,
+  normalizeClockOffsetMs,
+  parseTimeApiServerMs,
+} from '../shared/clock.js';
 
 const VERSION = typeof EXT_VERSION !== 'undefined' ? EXT_VERSION : '0.6.1';
 const WEB_API = 'http://127.0.0.1:4321';
@@ -20,6 +30,25 @@ const AUTO_SYNC_ALARM = 'mbp_auto_sync';
 const DEFAULT_AUTO_SYNC_INTERVAL_SEC = 60;
 const DB_STORAGE_KEY = 'mbp_db_v1';
 const DB_REV_KEY = 'mbp_db_rev';
+const CLOCK_SYNC_KEY = 'mbp_clock_sync';
+const NOTIFY_CONFIG_KEY = 'mbp_notify_config';
+const NOTIFY_BASELINE_KEY = 'mbp_notify_baseline_pending';
+const CLASS_REMINDER_NOTIFIED_KEY = 'mbp_class_reminder_notified';
+const NEXT_CLASS_REMINDER_KEY = 'mbp_next_class_reminder';
+const CLOCK_SYNC_ALARM = 'mbp_clock_sync';
+const CLASS_REMINDER_ALARM = 'mbp_class_reminder';
+const CLOCK_SYNC_PERIOD_MINUTES = 360;
+const CLOCK_FETCH_TIMEOUT_MS = 2500;
+// Chrome 会限制过短的闹钟间隔；30 秒内的提醒直接立即触发。
+const CLASS_REMINDER_MIN_LEAD_MS = 30000;
+const DEFAULT_NOTIFY_CONFIG = {
+  enabled: true,
+  classReminder: true,
+  classMode: 'break',
+  leadMinutes: 5,
+  messageAlert: true,
+  gradeAlert: true,
+};
 
 let bgSweepInProgress = false;
 let bgSweepTabId = null;
@@ -58,6 +87,381 @@ function withExtStore(reason, fn) {
   });
   storeQueue = task.catch(() => {});
   return task;
+}
+
+/* ==================== 桌面提醒、精准校时与课表提醒 ==================== */
+
+async function storageGet(keys) {
+  try {
+    if (!chrome.storage?.local?.get) return {};
+    return (await chrome.storage.local.get(Array.isArray(keys) ? keys : [keys])) || {};
+  } catch {
+    return {};
+  }
+}
+
+async function storageSet(patch) {
+  try {
+    if (!chrome.storage?.local?.set) return;
+    await chrome.storage.local.set(patch);
+  } catch { /* ignore */ }
+}
+
+function normalizeNotifyConfig(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const rawLead = Number(src.leadMinutes);
+  const leadMinutes = Number.isFinite(rawLead)
+    ? Math.max(1, Math.min(60, Math.round(rawLead)))
+    : DEFAULT_NOTIFY_CONFIG.leadMinutes;
+  return {
+    enabled: src.enabled !== false,
+    classReminder: src.classReminder !== false,
+    classMode: src.classMode === 'before' ? 'before' : 'break',
+    leadMinutes,
+    messageAlert: src.messageAlert !== false,
+    gradeAlert: src.gradeAlert !== false,
+  };
+}
+
+async function getNotifyConfig() {
+  const data = await storageGet([NOTIFY_CONFIG_KEY]);
+  return normalizeNotifyConfig(data[NOTIFY_CONFIG_KEY]);
+}
+
+async function readClockState() {
+  const data = await storageGet([CLOCK_SYNC_KEY]);
+  const raw = data[CLOCK_SYNC_KEY] && typeof data[CLOCK_SYNC_KEY] === 'object' ? data[CLOCK_SYNC_KEY] : {};
+  return {
+    offsetMs: normalizeClockOffsetMs(raw.offsetMs),
+    syncedAt: typeof raw.syncedAt === 'string' ? raw.syncedAt : null,
+    source: typeof raw.source === 'string' ? raw.source : '',
+  };
+}
+
+async function readSchoolOriginFromStorage() {
+  const data = await storageGet([DB_STORAGE_KEY]);
+  const db = data[DB_STORAGE_KEY];
+  const raw = String(db?.settings?.schoolOrigin || db?.dataset?.schoolOrigin || '').trim().replace(/\/+$/, '');
+  return raw && isAllowedMbUrl(`${raw}/`) ? raw : '';
+}
+
+async function sampleSchoolServerTime(origin) {
+  if (typeof fetch !== 'function' || !origin) return null;
+  const attempts = [
+    { url: `${origin}/`, method: 'HEAD' },
+    { url: `${origin}/student`, method: 'GET' },
+  ];
+  let host = '';
+  try { host = new URL(origin).hostname; } catch { host = origin; }
+  for (const attempt of attempts) {
+    const started = Date.now();
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller && typeof setTimeout === 'function'
+      ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, CLOCK_FETCH_TIMEOUT_MS)
+      : null;
+    try {
+      const resp = await fetch(attempt.url, {
+        method: attempt.method,
+        cache: 'no-store',
+        credentials: 'omit',
+        redirect: 'follow',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      const ended = Date.now();
+      let respDate = '';
+      try { respDate = resp?.headers?.get?.('date') || ''; } catch { respDate = ''; }
+      try { resp?.body?.cancel?.(); } catch { /* ignore */ }
+      const offsetMs = computeHttpDateOffsetMs(respDate, started, ended);
+      if (offsetMs !== null) {
+        return { offsetMs, source: `ManageBac 学校服务器 (${host})` };
+      }
+    } catch { /* try next attempt */ } finally {
+      if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+async function samplePublicTimeSource(source) {
+  if (typeof fetch !== 'function') return null;
+  const started = Date.now();
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = controller && typeof setTimeout === 'function'
+    ? setTimeout(() => { try { controller.abort(); } catch { /* ignore */ } }, source.timeoutMs || CLOCK_FETCH_TIMEOUT_MS)
+    : null;
+  try {
+    const resp = await fetch(source.url, {
+      method: 'GET',
+      cache: 'no-store',
+      credentials: 'omit',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!resp?.ok) return null;
+    const json = await resp.json();
+    const ended = Date.now();
+    const serverMs = parseTimeApiServerMs(source.id, json);
+    const offsetMs = computeClockOffsetMs(started, serverMs, ended);
+    if (offsetMs === null) return null;
+    return { offsetMs, source: source.label };
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+  }
+}
+
+let clockSyncInFlight = null;
+async function syncClock(force = false) {
+  const current = await readClockState();
+  const syncedMs = current.syncedAt ? Date.parse(current.syncedAt) : NaN;
+  if (!force && Number.isFinite(syncedMs) && Date.now() - syncedMs < CLOCK_REFRESH_MS) {
+    return { ok: true, skipped: true, clock: current };
+  }
+  if (clockSyncInFlight) return clockSyncInFlight;
+  clockSyncInFlight = (async () => {
+    let sample = null;
+    const schoolOrigin = await readSchoolOriginFromStorage();
+    if (schoolOrigin) sample = await sampleSchoolServerTime(schoolOrigin);
+    if (!sample) {
+      for (const source of PUBLIC_TIME_SOURCES) {
+        sample = await samplePublicTimeSource(source);
+        if (sample) break;
+      }
+    }
+    if (!sample) return { ok: false, clock: current, reason: 'no_time_source' };
+    const next = {
+      offsetMs: normalizeClockOffsetMs(sample.offsetMs),
+      syncedAt: new Date().toISOString(),
+      source: sample.source,
+      timezone: getLocalTimeZoneLabel(),
+    };
+    await storageSet({ [CLOCK_SYNC_KEY]: next });
+    return { ok: true, synced: true, clock: next, source: sample.source };
+  })();
+  try {
+    return await clockSyncInFlight;
+  } finally {
+    clockSyncInFlight = null;
+  }
+}
+
+function createDesktopNotification(id, options) {
+  try {
+    if (!chrome.notifications?.create) return;
+    const result = chrome.notifications.create(id, options);
+    if (result && typeof result.catch === 'function') result.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function truncateNotificationText(raw, max = 180) {
+  const s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+// 通知 ID 形如 mbp:<grade|msg|class>:<时间戳>:<课程编号>，点击时据此决定跳转路由。
+function notificationRouteHash(notificationId) {
+  const m = /^mbp:(grade|msg|class):[^:]+(?::(.*))?$/.exec(String(notificationId || ''));
+  if (!m) return '#messages';
+  let target = '';
+  try { target = decodeURIComponent(m[2] || ''); } catch { target = ''; }
+  if (m[1] === 'class') return '#schedule';
+  if (m[1] === 'grade') return target ? `#course/${encodeURIComponent(target)}` : '#home';
+  return target ? `#messages/${encodeURIComponent(target)}` : '#messages';
+}
+
+function commonCourseId(items) {
+  const ids = new Set((items || []).map((item) => String(item?.courseId || '')).filter(Boolean));
+  return ids.size === 1 ? Array.from(ids)[0] : '';
+}
+
+function formatGradeNotificationBody(events) {
+  if (events.length === 1) {
+    const e = events[0];
+    return truncateNotificationText(`${e.title || '成绩更新'}${e.detail ? ` — ${e.detail}` : ''}`);
+  }
+  const titles = events.slice(0, 2).map((e) => e.title || '成绩更新').join('；');
+  return truncateNotificationText(`${events.length} 项成绩/评语更新：${titles}${events.length > 2 ? ' 等' : ''}`);
+}
+
+function formatMessageNotificationBody(messages) {
+  if (messages.length === 1) {
+    const m = messages[0];
+    const prefix = m.courseName ? `${m.courseName} · ` : '';
+    return truncateNotificationText(`${prefix}${m.title || '新消息'}${m.detail ? ` — ${m.detail}` : ''}`);
+  }
+  const first = messages[0];
+  return truncateNotificationText(`${first.title || '新消息'} 等 ${messages.length} 条新消息`);
+}
+
+async function notifyFromSyncResult(result) {
+  if (!result?.ok) return;
+  const cfg = await getNotifyConfig();
+  const baseline = await storageGet([NOTIFY_BASELINE_KEY]);
+  // 开启提醒后的第一次同步只建立基线，不补弹历史差异。
+  if (baseline[NOTIFY_BASELINE_KEY]) {
+    await storageSet({ [NOTIFY_BASELINE_KEY]: false });
+    return;
+  }
+  if (!cfg.enabled) return;
+  const items = Array.isArray(result.notifications) ? result.notifications : [];
+  if (!items.length) return;
+  const ts = Date.now();
+  const iconUrl = chrome.runtime?.getURL?.('icons/icon128.png') || '';
+
+  if (cfg.gradeAlert) {
+    const grades = items.filter((item) => item && item.kind === 'grade');
+    if (grades.length) {
+      const targetCourse = commonCourseId(grades);
+      createDesktopNotification(`mbp:grade:${ts}:${encodeURIComponent(targetCourse)}`, {
+        type: 'basic',
+        iconUrl,
+        title: grades.length > 1 ? `ManageBac+ · ${grades.length} 项成绩更新` : 'ManageBac+ · 成绩更新',
+        message: formatGradeNotificationBody(grades),
+        priority: 2,
+      });
+    }
+  }
+  if (cfg.messageAlert) {
+    const messages = items.filter((item) => item && item.kind === 'message');
+    if (messages.length) {
+      const targetCourse = commonCourseId(messages);
+      createDesktopNotification(`mbp:msg:${ts}:${encodeURIComponent(targetCourse)}`, {
+        type: 'basic',
+        iconUrl,
+        title: messages.length > 1 ? `ManageBac+ · ${messages.length} 条新消息` : 'ManageBac+ · 新消息',
+        message: formatMessageNotificationBody(messages),
+        priority: 2,
+      });
+    }
+  }
+}
+
+function pruneNotifiedReminders(map) {
+  const entries = Object.entries(map || {})
+    .filter(([key, value]) => key && Number.isFinite(Number(value)))
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .slice(0, 80);
+  return Object.fromEntries(entries);
+}
+
+async function readNotifiedReminderMap() {
+  const data = await storageGet([CLASS_REMINDER_NOTIFIED_KEY]);
+  const raw = data[CLASS_REMINDER_NOTIFIED_KEY];
+  if (!raw || typeof raw !== 'object') return {};
+  const cutoff = Date.now() - 4 * 24 * 3600 * 1000;
+  const kept = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const t = Number(value);
+    if (key && Number.isFinite(t) && t >= cutoff) kept[key] = t;
+  }
+  return pruneNotifiedReminders(kept);
+}
+
+async function clearClassReminderAlarm() {
+  try {
+    if (!chrome.alarms?.clear) return;
+    const res = chrome.alarms.clear(CLASS_REMINDER_ALARM);
+    if (res && typeof res.catch === 'function') await res.catch(() => {});
+  } catch { /* ignore */ }
+}
+
+function fireClassReminder(entry, nowMs) {
+  const lesson = entry.lesson || {};
+  const minutesLeft = Math.max(0, Math.round((entry.classStartAt - nowMs) / 60000));
+  const courseName = lesson.courseName || '下一节课';
+  const room = lesson.room ? ` · ${lesson.room}` : '';
+  const teacher = lesson.teacher ? `（${lesson.teacher}）` : '';
+  const whenText = minutesLeft <= 0 ? '即将开始' : `还有 ${minutesLeft} 分钟`;
+  const startText = lesson.start || entry.reminderTime;
+  const triggerNote = entry.trigger === 'break' ? '刚下课提醒' : '课前提醒';
+  createDesktopNotification(`mbp:class:${Date.now()}:`, {
+    type: 'basic',
+    iconUrl: chrome.runtime?.getURL?.('icons/icon128.png') || '',
+    title: `ManageBac+ · 上课提醒 · ${triggerNote}`,
+    message: truncateNotificationText(`${courseName}${room}${teacher} · ${startText} 上课（${whenText}）`),
+    priority: 2,
+    requireInteraction: true,
+  });
+}
+
+let reminderQueue = Promise.resolve();
+
+async function runClassReminderTick() {
+  if (!chrome.alarms?.create) return null;
+  const cfg = await getNotifyConfig();
+  if (!cfg.enabled || !cfg.classReminder) {
+    await clearClassReminderAlarm();
+    await storageSet({ [NEXT_CLASS_REMINDER_KEY]: null });
+    return null;
+  }
+  const clock = await readClockState();
+  const nowMs = Date.now() + clock.offsetMs;
+  const nowDate = new Date(nowMs);
+  const [dbData, notified] = await Promise.all([
+    storageGet([DB_STORAGE_KEY]),
+    readNotifiedReminderMap(),
+  ]);
+  const db = dbData[DB_STORAGE_KEY];
+  const entries = upcomingClassReminders(
+    db?.dataset?.timetable || {},
+    db?.settings?.bellSchedule || [],
+    { classMode: cfg.classMode, leadMinutes: cfg.leadMinutes },
+    nowDate,
+    14,
+  );
+  let next = entries.find((entry) => !notified[entry.key]);
+  let fired = 0;
+  while (next && next.reminderAt <= nowMs + CLASS_REMINDER_MIN_LEAD_MS && fired < 10) {
+    fireClassReminder(next, nowMs);
+    notified[next.key] = nowMs;
+    fired += 1;
+    next = entries.find((entry) => !notified[entry.key]);
+  }
+  if (fired > 0) {
+    await storageSet({ [CLASS_REMINDER_NOTIFIED_KEY]: pruneNotifiedReminders(notified) });
+  }
+  if (!next) {
+    await clearClassReminderAlarm();
+    await storageSet({ [NEXT_CLASS_REMINDER_KEY]: null });
+    return null;
+  }
+  const delayMs = Math.max(1000, next.reminderAt - nowMs);
+  try {
+    await chrome.alarms.create(CLASS_REMINDER_ALARM, { when: Date.now() + delayMs });
+  } catch { /* ignore */ }
+  const nextInfo = {
+    key: next.key,
+    reminderAt: next.reminderAt,
+    classStartAt: next.classStartAt,
+    reminderTime: next.reminderTime,
+    trigger: next.trigger,
+    courseId: next.lesson.courseId || '',
+    courseName: next.lesson.courseName || '',
+    room: next.lesson.room || '',
+    start: next.lesson.start || '',
+    end: next.lesson.end || '',
+    period: next.lesson.period ?? '',
+  };
+  await storageSet({ [NEXT_CLASS_REMINDER_KEY]: nextInfo });
+  return nextInfo;
+}
+
+function scheduleClassReminder() {
+  const task = reminderQueue.then(() => runClassReminderTick()).catch(() => null);
+  reminderQueue = task.catch(() => null);
+  return task;
+}
+
+async function ensureNotificationAlarms() {
+  if (!chrome.alarms?.create) return;
+  try {
+    const existing = await chrome.alarms.get?.(CLOCK_SYNC_ALARM);
+    if (existing?.periodInMinutes !== CLOCK_SYNC_PERIOD_MINUTES) {
+      await chrome.alarms.create(CLOCK_SYNC_ALARM, { periodInMinutes: CLOCK_SYNC_PERIOD_MINUTES });
+    }
+  } catch { /* ignore */ }
+  syncClock(false).then(() => scheduleClassReminder()).catch(() => {});
+  scheduleClassReminder().catch(() => {});
 }
 
 function clampIntervalSeconds(val) {
@@ -195,16 +599,11 @@ async function pushSync(payload, silent = false) {
   if (Number.isInteger(result?.unreadCount) || result?.newEventsCount > 0) {
     const count = result.unreadCount ?? result.newEventsCount;
     await chrome.action?.setBadgeText?.({ text: count ? String(count) : '' });
-    await chrome.action?.setBadgeBackgroundColor?.({ color: '#0D9488' });
-    if (result.newEventsCount > 0 && !silent && chrome.notifications?.create) {
-      chrome.notifications.create(`sync_${Date.now()}`, {
-        type: 'basic',
-        iconUrl: chrome.runtime.getURL('icons/icon128.png'),
-        title: 'ManageBac+ 检测到新变动',
-        message: `有 ${result.newEventsCount} 条新动态，点击打开消息中心。`,
-      });
-    }
+    await chrome.action?.setBadgeBackgroundColor?.({ color: '#C84332' });
   }
+  // 自动同步与手动同步都可触发桌面提醒（silent 只影响采集器进度提示）。
+  await notifyFromSyncResult(result).catch(() => {});
+  scheduleClassReminder().catch(() => {});
 
   // 可选本地服务镜像：离线或超时静默忽略，永不影响纯扩展同步成功。
   let serverOnline = false;
@@ -381,16 +780,30 @@ async function sweepCoursesInBgTab(rawCourses) {
   }
 }
 
-chrome.runtime.onInstalled?.addListener(() => { ensureAutoSyncAlarm().catch(() => {}); });
-chrome.runtime.onStartup?.addListener(() => { ensureAutoSyncAlarm().catch(() => {}); });
+chrome.runtime.onInstalled?.addListener(() => {
+  ensureAutoSyncAlarm().catch(() => {});
+  ensureNotificationAlarms().catch(() => {});
+});
+chrome.runtime.onStartup?.addListener(() => {
+  ensureAutoSyncAlarm().catch(() => {});
+  ensureNotificationAlarms().catch(() => {});
+});
 ensureAutoSyncAlarm().catch(() => {});
+ensureNotificationAlarms().catch(() => {});
 
 chrome.alarms?.onAlarm?.addListener(async (alarm) => {
-  if (alarm?.name === AUTO_SYNC_ALARM && !bgSweepInProgress) await triggerActiveSync(true);
+  if (alarm?.name === AUTO_SYNC_ALARM && !bgSweepInProgress) {
+    await triggerActiveSync(true);
+  } else if (alarm?.name === CLASS_REMINDER_ALARM) {
+    await scheduleClassReminder();
+  } else if (alarm?.name === CLOCK_SYNC_ALARM) {
+    try { await syncClock(true); } catch { /* ignore */ }
+    await scheduleClassReminder();
+  }
 });
 
-chrome.notifications.onClicked.addListener(() => {
-  openWorkbench('#messages').catch(() => {});
+chrome.notifications?.onClicked?.addListener((notificationId) => {
+  openWorkbench(notificationRouteHash(notificationId)).catch(() => {});
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -433,6 +846,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           return res;
         });
+        if (String(msg.method || 'GET').toUpperCase() !== 'GET') {
+          scheduleClassReminder().catch(() => {});
+        }
         sendResponse({
           ok: apiRes.status < 400,
           status: apiRes.status,
@@ -476,6 +892,54 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
         return;
       }
+      case 'GET_NOTIFY_CONFIG': {
+        const [cfg, clock, extra] = await Promise.all([
+          getNotifyConfig(),
+          readClockState(),
+          storageGet([NEXT_CLASS_REMINDER_KEY]),
+        ]);
+        sendResponse({
+          ok: true,
+          config: cfg,
+          clock: {
+            ...clock,
+            timezone: getLocalTimeZoneLabel(),
+            trueNowMs: Date.now() + clock.offsetMs,
+          },
+          nextReminder: extra[NEXT_CLASS_REMINDER_KEY] || null,
+        });
+        return;
+      }
+      case 'SET_NOTIFY_CONFIG': {
+        const before = await getNotifyConfig();
+        const next = normalizeNotifyConfig({
+          ...before,
+          ...(msg.config && typeof msg.config === 'object' ? msg.config : {}),
+        });
+        await storageSet({ [NOTIFY_CONFIG_KEY]: next });
+        if (!before.enabled && next.enabled) {
+          await storageSet({ [NOTIFY_BASELINE_KEY]: true });
+        }
+        if (!next.enabled) await clearClassReminderAlarm();
+        const nextReminder = await scheduleClassReminder();
+        sendResponse({ ok: true, config: next, nextReminder });
+        return;
+      }
+      case 'SYNC_CLOCK': {
+        const result = await syncClock(true);
+        const nextReminder = await scheduleClassReminder();
+        sendResponse({
+          ok: Boolean(result.ok),
+          reason: result.reason || '',
+          clock: {
+            ...result.clock,
+            timezone: getLocalTimeZoneLabel(),
+            trueNowMs: Date.now() + (result.clock?.offsetMs || 0),
+          },
+          nextReminder,
+        });
+        return;
+      }
       case 'GET_POPUP_STATE': {
         const [extHealth, serverHealth, local, cfg] = await Promise.all([
           withExtStore('popup', (s) => dispatchApiRequest(s, {
@@ -491,7 +955,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const extData = extHealth?.data || {};
         if (Number.isInteger(extData.unreadCount)) {
           await chrome.action?.setBadgeText?.({ text: extData.unreadCount ? String(extData.unreadCount) : '' });
-          await chrome.action?.setBadgeBackgroundColor?.({ color: '#0D9488' });
+          await chrome.action?.setBadgeBackgroundColor?.({ color: '#C84332' });
         }
         const prevLast = local?.mbp_last_result || {};
         const mergedLastResult = {
@@ -535,4 +999,4 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
-export { triggerActiveSync, isAllowedMbUrl };
+export { triggerActiveSync, isAllowedMbUrl, syncClock, scheduleClassReminder, notificationRouteHash };

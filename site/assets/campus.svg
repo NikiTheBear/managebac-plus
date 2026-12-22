@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 230" role="img" aria-label="红砖教学楼与朱红菱形校门的风格化插画">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5E9EF4"/>
+      <stop offset=".62" stop-color="#8FBCFA"/>
+      <stop offset="1" stop-color="#D3E5FF"/>
+    </linearGradient>
+    <linearGradient id="brick" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A54537"/>
+      <stop offset="1" stop-color="#843025"/>
+    </linearGradient>
+    <linearGradient id="brickSide" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#7B2B22"/>
+      <stop offset="1" stop-color="#61201A"/>
+    </linearGradient>
+    <linearGradient id="gate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F15A47"/>
+      <stop offset="1" stop-color="#D13B2C"/>
+    </linearGradient>
+    <pattern id="bricks" width="26" height="12" patternUnits="userSpaceOnUse">
+      <path d="M0 0h26M0 12h26M13 0v6M0 6h26M26 6v6" fill="none" stroke="#3A130F" stroke-width=".7" opacity=".28"/>
+    </pattern>
+    <pattern id="windows" width="24" height="25" patternUnits="userSpaceOnUse" x="46" y="66">
+      <rect x="4" y="4" width="15" height="16" rx="1" fill="#D6E7FA" stroke="#49231D" stroke-width="1.3"/>
+      <path d="M11.5 4v16M4 12h15" stroke="#6B3A30" stroke-width=".8" opacity=".75"/>
+      <rect x="2.5" y="20" width="18" height="2" rx="1" fill="#E5C8B2" opacity=".85"/>
+    </pattern>
+    <pattern id="windowsSide" width="19" height="25" patternUnits="userSpaceOnUse" x="227" y="82">
+      <rect x="3" y="4" width="12" height="15" rx="1" fill="#BFD8F3" stroke="#371713" stroke-width="1.2"/>
+      <path d="M9 4v15M3 11.5h12" stroke="#5D2F28" stroke-width=".8" opacity=".75"/>
+      <rect x="2" y="19" width="14" height="2" rx="1" fill="#C9A28D" opacity=".8"/>
+    </pattern>
+  </defs>
+
+  <!-- sky -->
+  <rect width="320" height="230" fill="url(#sky)"/>
+  <circle cx="268" cy="38" r="26" fill="#FFFFFF" opacity=".22"/>
+  <g fill="#FFFFFF" opacity=".68">
+    <ellipse cx="62" cy="32" rx="34" ry="10"/>
+    <ellipse cx="86" cy="25" rx="20" ry="9"/>
+    <ellipse cx="222" cy="24" rx="28" ry="8"/>
+    <ellipse cx="244" cy="19" rx="16" ry="7"/>
+  </g>
+  <!-- organic tree shapes behind the building -->
+  <g fill="#27493D">
+    <circle cx="26" cy="126" r="24"/>
+    <circle cx="44" cy="112" r="19"/>
+    <circle cx="10" cy="110" r="16"/>
+  </g>
+  <g fill="#356150">
+    <circle cx="296" cy="118" r="25"/>
+    <circle cx="280" cy="100" r="18"/>
+    <circle cx="308" cy="92" r="16"/>
+  </g>
+
+  <!-- main building -->
+  <rect x="40" y="56" width="186" height="132" fill="url(#brick)"/>
+  <rect x="40" y="56" width="186" height="132" fill="url(#bricks)"/>
+  <!-- side wing -->
+  <rect x="226" y="74" width="46" height="114" fill="url(#brickSide)"/>
+  <rect x="226" y="74" width="46" height="114" fill="url(#bricks)"/>
+  <!-- facade light and shadow planes -->
+  <path d="M226 74 242 56h36v132h-52z" fill="#8E3328" opacity=".55"/>
+  <path d="M40 56h186v12H40z" fill="#3A1511" opacity=".24"/>
+  <!-- roof & pale eaves -->
+  <path d="M30 50h206l-6 9H36z" fill="#EFE6D9"/>
+  <path d="M36 59h194v5H36z" fill="#4A2922" opacity=".42"/>
+  <path d="M52 42h168l16 8H34z" fill="#B84737"/>
+  <path d="M52 42h168l-6-7H58z" fill="#D9C6B4"/>
+  <!-- windows -->
+  <rect x="40" y="60" width="186" height="112" fill="url(#windows)"/>
+  <rect x="226" y="80" width="46" height="100" fill="url(#windowsSide)"/>
+  <!-- corner shadow -->
+  <rect x="223" y="56" width="5" height="132" fill="#3B1712" opacity=".25"/>
+
+  <!-- vertical school plaque -->
+  <rect x="196" y="68" width="15" height="59" rx="1.5" fill="#7A291F" stroke="#EDD5C0" stroke-width="1" opacity=".96"/>
+  <g fill="#FFF7EC" font-family="'Noto Serif SC','Songti SC','STSong','SimSun',serif" font-size="10.5" font-weight="700" text-anchor="middle">
+    <text x="203.5" y="80">十</text>
+    <text x="203.5" y="93">一</text>
+    <text x="203.5" y="106">学</text>
+    <text x="203.5" y="119">校</text>
+  </g>
+
+  <!-- entrance canopy -->
+  <rect x="114" y="152" width="58" height="9" rx="1" fill="#E9DFD2"/>
+  <rect x="114" y="161" width="58" height="4" fill="#3B1A15" opacity=".4"/>
+  <rect x="126" y="165" width="34" height="23" fill="#F3EADF" opacity=".9"/>
+  <path d="M143 165v23M126 176h34" stroke="#8C5A4C" stroke-width="1.4"/>
+
+  <!-- ground / plaza -->
+  <rect x="0" y="186" width="320" height="44" fill="#E9DFD2"/>
+  <path d="M0 188h320" stroke="#CDBA9F" stroke-width="2"/>
+  <path d="M0 214h320" stroke="#D7C7B3" stroke-width="1.2" stroke-dasharray="20 16"/>
+  <rect x="0" y="186" width="320" height="8" fill="#4D2A22" opacity=".16"/>
+
+  <!-- gate sculpture shadows -->
+  <ellipse cx="60" cy="212" rx="28" ry="5" fill="#3A1B16" opacity=".2"/>
+  <ellipse cx="108" cy="219" rx="38" ry="6" fill="#3A1B16" opacity=".22"/>
+  <ellipse cx="158" cy="210" rx="28" ry="5" fill="#3A1B16" opacity=".2"/>
+
+  <!-- three vermilion diamond gates with circular cut-outs -->
+  <g transform="translate(158 188) rotate(45)">
+    <rect x="-20" y="-20" width="40" height="40" rx="2.5" fill="url(#gate)"/>
+    <rect x="-20" y="-20" width="40" height="40" rx="2.5" fill="none" stroke="#B33125" stroke-width="1.6"/>
+  </g>
+  <circle cx="158" cy="188" r="8.5" fill="#E9DFD2"/>
+  <circle cx="158" cy="188" r="8.5" fill="none" stroke="#9F2A20" stroke-width="1.4" opacity=".8"/>
+
+  <g transform="translate(108 194) rotate(45)">
+    <rect x="-27" y="-27" width="54" height="54" rx="3" fill="url(#gate)"/>
+    <rect x="-27" y="-27" width="54" height="54" rx="3" fill="none" stroke="#A82D21" stroke-width="1.8"/>
+  </g>
+  <circle cx="108" cy="194" r="11.5" fill="#E9DFD2"/>
+  <circle cx="108" cy="194" r="11.5" fill="none" stroke="#9F2A20" stroke-width="1.5" opacity=".8"/>
+
+  <g transform="translate(59 188) rotate(45)">
+    <rect x="-20" y="-20" width="40" height="40" rx="2.5" fill="url(#gate)"/>
+    <rect x="-20" y="-20" width="40" height="40" rx="2.5" fill="none" stroke="#B33125" stroke-width="1.6"/>
+  </g>
+  <circle cx="59" cy="188" r="8.5" fill="#E9DFD2"/>
+  <circle cx="59" cy="188" r="8.5" fill="none" stroke="#9F2A20" stroke-width="1.4" opacity=".8"/>
+
+  <!-- highlights on gates -->
+  <path d="M47 178l8-8M96 180l10-10M147 178l7-7" stroke="#FFB6A6" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>
+
+  <!-- tiny foreground details -->
+  <g transform="translate(246 190)">
+    <rect x="0" y="-3" width="44" height="17" rx="2" fill="#F5EEE4" stroke="#B8A58F" stroke-width="1"/>
+    <rect x="6" y="1" width="22" height="9" rx="1" fill="#8FBCFA" opacity=".7"/>
+    <path d="M0-3 4-9h36l4 6" fill="#E7D9C7" stroke="#B8A58F" stroke-width="1"/>
+  </g>
+  <g fill="#2E5A48">
+    <circle cx="292" cy="196" r="10"/>
+    <circle cx="302" cy="190" r="8"/>
+  </g>
+</svg>

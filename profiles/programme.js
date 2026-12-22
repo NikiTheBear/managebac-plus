@@ -15,6 +15,7 @@ export function withProgrammeRules(profile, trackColors) {
     bands: scale.bands.map(({ label, min, gpa, color }) => ({
       label, minPercent: min, unweightedGpa: gpa, color, weightedByTrack: {},
     })),
+    trackScales: {},
   };
   return { ...profile, defaultGpaRules, classifyCourse: (name) => classifyCourse(name, profile.id) };
 }

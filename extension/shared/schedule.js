@@ -153,6 +153,79 @@ export function resolveClassNow(timetable = {}, bellSchedule = [], now = new Dat
   };
 }
 
+export const DEFAULT_CLASS_REMINDER_LEAD_MINUTES = 5;
+// 午休等长间隔不算“刚下课”，回退为课前 N 分钟提醒。
+export const MAX_NATURAL_BREAK_MINUTES = 30;
+
+function formatMinutesOfDay(totalMin) {
+  const mins = ((Math.round(totalMin) % 1440) + 1440) % 1440;
+  return `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
+}
+
+function localDateTime(date, minutesOfDay) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, minutesOfDay, 0, 0);
+}
+
+export function classReminderKey(dayKey, lesson, triggerMinute) {
+  const identity = lesson.courseId || lesson.courseCode || lesson.courseName || '';
+  return `${dayKey}|${lesson.startMin}|${identity}|${triggerMinute}`;
+}
+
+/**
+ * 列出从 now 起（含当天未开始的课）未来若干天内每节课的提醒时刻。
+ * mode = 'before'：上课前 leadMinutes 分钟；
+ * mode = 'break'：取当天上一节课的 end（自然课间），当天第一节或间隔超过
+ * MAX_NATURAL_BREAK_MINUTES 时回退为上课前 leadMinutes 分钟。
+ */
+export function upcomingClassReminders(timetable = {}, bellSchedule = [], options = {}, now = new Date(), lookaheadDays = 14) {
+  const nowDate = now instanceof Date ? now : new Date(now);
+  const nowMs = nowDate.getTime();
+  if (!Number.isFinite(nowMs)) return [];
+  const rawLead = Number(options.leadMinutes);
+  const lead = Number.isFinite(rawLead)
+    ? Math.max(1, Math.min(60, Math.round(rawLead)))
+    : DEFAULT_CLASS_REMINDER_LEAD_MINUTES;
+  const classMode = options.classMode === 'before' ? 'before' : 'break';
+  const days = Math.max(1, Math.min(31, Number(lookaheadDays) || 14));
+  const hasDated = Array.isArray(timetable?.datedEvents) && timetable.datedEvents.length > 0;
+  const hasSlots = Array.isArray(timetable?.slots) && timetable.slots.length > 0;
+  if (!hasDated && !hasSlots) return [];
+  const attachTime = makeAttachTime(Array.isArray(bellSchedule) ? bellSchedule : []);
+  const out = [];
+
+  for (let off = 0; off <= days; off++) {
+    const dayDate = addLocalDays(nowDate, off);
+    const dayKey = toDayKey(dayDate);
+    const classes = resolveDayClasses(timetable, dayDate, attachTime)
+      .filter((s) => s && s.startMin !== null && s.startMin >= 0 && s.startMin < 24 * 60);
+    for (let i = 0; i < classes.length; i++) {
+      const lesson = classes[i];
+      const classStartAt = localDateTime(dayDate, lesson.startMin).getTime();
+      if (classStartAt <= nowMs) continue;
+      const prev = i > 0 ? classes[i - 1] : null;
+      const naturalBreak = classMode === 'break' && prev && prev.endMin !== null
+        && prev.endMin <= lesson.startMin
+        && (lesson.startMin - prev.endMin) <= MAX_NATURAL_BREAK_MINUTES;
+      const triggerMin = naturalBreak ? prev.endMin : lesson.startMin - lead;
+      const reminderAt = localDateTime(dayDate, triggerMin).getTime();
+      out.push({
+        key: classReminderKey(dayKey, lesson, triggerMin),
+        dayKey,
+        mode: classMode,
+        trigger: naturalBreak ? 'break' : 'before',
+        reminderMin: triggerMin,
+        reminderTime: formatMinutesOfDay(triggerMin),
+        reminderAt,
+        classStartAt,
+        lesson,
+      });
+    }
+  }
+
+  out.sort((a, b) => a.reminderAt - b.reminderAt || a.classStartAt - b.classStartAt);
+  return out;
+}
+
 export function buildWeekTimetable(timetable = {}, bellSchedule = [], now = new Date(), weekOffset = 0) {
   const nowDate = now instanceof Date ? now : new Date(now);
   const datedEvents = Array.isArray(timetable?.datedEvents) ? timetable.datedEvents : [];

@@ -5,7 +5,13 @@
 import { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, PROFILES, getProfileById } from '../profiles/index.js';
 import { resolveCourse } from './courses.js';
 import { diffSnapshots, parseDueMs } from './diff.js';
-import { evaluatePortfolio, isRulesConfigured, toNum } from './grading.js';
+import {
+  computeWeightedPoint,
+  evaluatePortfolio,
+  isRulesConfigured,
+  scoreToBand,
+  toNum,
+} from './grading.js';
 import { exportTasksToIcs, parseIcsToTimetable } from './ical.js';
 import { buildInbox, mergeMessages } from './inbox.js';
 import { createSamplePreviewDataset } from './sample-data.js';
@@ -610,6 +616,59 @@ function dedupeSnapshotsByDay(rawSnaps, settings) {
   return { snapshots, changed };
 }
 
+function snapshotGroupPoint(groupStat, result, settings) {
+  if (!groupStat || groupStat.percent === null || groupStat.percent === undefined) return null;
+  const band = scoreToBand(groupStat.percent, settings, result.track);
+  return {
+    percent: groupStat.percent,
+    label: band.label || '',
+    unweightedGpa: band.unweightedGpa ?? null,
+    weightedGpa: computeWeightedPoint(band, result.track, settings, result.bonus) ?? null,
+    weight: groupStat.weight ?? null,
+    count: groupStat.count ?? 0,
+  };
+}
+
+/**
+ * Capture both overall and Major/Minor scores in each daily snapshot.
+ * Historical entries wrote only coursePercents; the extra maps let the
+ * trend charts stay accurate for grade-only A-Level / IB courses too.
+ */
+function buildSnapshotCourseData(portfolio, settings) {
+  const coursePercents = {};
+  const courseGpas = {};
+  const courseGroups = {};
+
+  for (const r of portfolio.results || []) {
+    const cid = r.course?.id;
+    if (!cid) continue;
+    if (r.currentPercent !== null && r.currentPercent !== undefined) {
+      coursePercents[cid] = r.currentPercent;
+    }
+
+    const label = r.currentBand?.label && r.currentBand.label !== '—'
+      ? r.currentBand.label
+      : (r.officialLetter || '');
+    if (r.currentPercent !== null || r.unweightedPoint !== null || r.weightedPoint !== null || label) {
+      courseGpas[cid] = {
+        weightedGpa: r.weightedPoint ?? null,
+        unweightedGpa: r.unweightedPoint ?? null,
+        label,
+      };
+    }
+
+    const major = snapshotGroupPoint(r.categoryGroups?.major, r, settings);
+    const minor = snapshotGroupPoint(r.categoryGroups?.minor, r, settings);
+    if (major || minor) {
+      courseGroups[cid] = {};
+      if (major) courseGroups[cid].major = major;
+      if (minor) courseGroups[cid].minor = minor;
+    }
+  }
+
+  return { coursePercents, courseGpas, courseGroups };
+}
+
 function inferEventCategory(ev) {
   return GRADE_EVENT_TYPES.has(ev?.type) ? 'grade' : 'ddl';
 }
@@ -669,25 +728,28 @@ export function healDbInPlace(db, now = new Date()) {
     const portfolio = evaluatePortfolio(db.dataset.courses, db.settings, {});
     const nextUnweighted = portfolio.unweightedGpa;
     const nextWeighted = effectiveWeightingMode === 'none' ? nextUnweighted : portfolio.weightedGpa;
-    if (nextUnweighted !== null || nextWeighted !== null || courseRes.coursesChanged) {
-      const last = db.snapshots[db.snapshots.length - 1];
-      if ((last.unweightedGpa ?? null) !== nextUnweighted
-        || (last.weightedGpa ?? null) !== nextWeighted
-        || courseRes.coursesChanged) {
-        const coursePercents = {};
-        for (const r of portfolio.results) {
-          if (r.currentPercent !== null && r.currentPercent !== undefined) {
-            coursePercents[r.course.id] = r.currentPercent;
-          }
-        }
-        db.snapshots[db.snapshots.length - 1] = {
-          ...last,
-          weightedGpa: nextWeighted,
-          unweightedGpa: nextUnweighted,
-          coursePercents: { ...(last.coursePercents || {}), ...coursePercents },
-        };
-        changed = true;
-      }
+    const last = db.snapshots[db.snapshots.length - 1];
+    const nextCourseData = buildSnapshotCourseData(portfolio, db.settings);
+    const coursePercents = { ...(last.coursePercents || {}), ...nextCourseData.coursePercents };
+    const courseGpas = { ...(last.courseGpas || {}), ...nextCourseData.courseGpas };
+    const courseGroups = { ...(last.courseGroups || {}), ...nextCourseData.courseGroups };
+
+    const gpaChanged = (last.unweightedGpa ?? null) !== nextUnweighted
+      || (last.weightedGpa ?? null) !== nextWeighted;
+    const courseDataChanged = JSON.stringify(last.coursePercents || {}) !== JSON.stringify(coursePercents)
+      || JSON.stringify(last.courseGpas || {}) !== JSON.stringify(courseGpas)
+      || JSON.stringify(last.courseGroups || {}) !== JSON.stringify(courseGroups);
+
+    if (gpaChanged || courseDataChanged || courseRes.coursesChanged) {
+      db.snapshots[db.snapshots.length - 1] = {
+        ...last,
+        weightedGpa: nextWeighted,
+        unweightedGpa: nextUnweighted,
+        coursePercents,
+        courseGpas,
+        courseGroups,
+      };
+      changed = true;
     }
   }
 
@@ -743,6 +805,57 @@ function getDefaultGpaRules(profile) {
   return deepClone({ ...rules, profileId: rules.profileId || DEFAULT_PROFILE_ID });
 }
 
+function normalizeBandRows(rawBands, trackKeys) {
+  const bands = rawBands.map((b) => {
+    const row = b && typeof b === 'object' ? b : {};
+    const rawWbt = row.weightedByTrack && typeof row.weightedByTrack === 'object' ? row.weightedByTrack : {};
+    const weightedByTrack = {};
+    for (const key of trackKeys) {
+      weightedByTrack[key] = nullableNum(rawWbt[key]);
+    }
+    return {
+      label: String(row.label ?? '').trim(),
+      minPercent: nullableNum(row.minPercent ?? row.min),
+      unweightedGpa: nullableNum(row.unweightedGpa ?? row.gpa),
+      color: normalizeColor(row.color, '#64748b'),
+      weightedByTrack,
+    };
+  });
+
+  // 有数值边界的行按从高到低排列，空行保持在末尾便于继续填写
+  bands.sort((a, b) => {
+    if (a.minPercent === null && b.minPercent === null) return 0;
+    if (a.minPercent === null) return 1;
+    if (b.minPercent === null) return -1;
+    return b.minPercent - a.minPercent;
+  });
+  return bands;
+}
+
+function normalizeTrackScales(rawScales, trackKeys, base) {
+  const fallbackScales = base.trackScales || {};
+  if (rawScales === undefined || rawScales === null) return deepClone(fallbackScales);
+  if (typeof rawScales !== 'object' || Array.isArray(rawScales)) return deepClone(fallbackScales);
+  const out = {};
+  for (const [track, rawScale] of Object.entries(rawScales)) {
+    if (!rawScale || typeof rawScale !== 'object' || !Array.isArray(rawScale.bands)) continue;
+    const fallback = fallbackScales[track] || {};
+    const bands = normalizeBandRows(rawScale.bands, trackKeys);
+    if (bands.length === 0) continue;
+    out[track] = {
+      name: String(rawScale.name ?? fallback.name ?? '').trim(),
+      maxGpa: rawScale.maxGpa === null || rawScale.maxGpa === ''
+        ? null
+        : toNum(rawScale.maxGpa, fallback.maxGpa ?? base.maxGpa ?? null),
+      roundToIntegerAtHalf: rawScale.roundToIntegerAtHalf !== undefined
+        ? Boolean(rawScale.roundToIntegerAtHalf)
+        : Boolean(fallback.roundToIntegerAtHalf ?? base.roundToIntegerAtHalf),
+      bands,
+    };
+  }
+  return out;
+}
+
 export function normalizeGpaRules(rawRules, fallbackRules = null) {
   if (!rawRules || typeof rawRules !== 'object' || Array.isArray(rawRules)) {
     throw new Error('invalid_gpa_rules');
@@ -776,29 +889,17 @@ export function normalizeGpaRules(rawRules, fallbackRules = null) {
     };
   }
 
-  const bands = rawRules.bands.map((b) => {
-    const row = b && typeof b === 'object' ? b : {};
-    const rawWbt = row.weightedByTrack && typeof row.weightedByTrack === 'object' ? row.weightedByTrack : {};
-    const weightedByTrack = {};
-    for (const key of trackKeys) {
-      weightedByTrack[key] = nullableNum(rawWbt[key]);
-    }
-    return {
-      label: String(row.label ?? '').trim(),
-      minPercent: nullableNum(row.minPercent ?? row.min),
-      unweightedGpa: nullableNum(row.unweightedGpa ?? row.gpa),
-      color: normalizeColor(row.color, '#64748b'),
-      weightedByTrack,
-    };
-  });
-
-  // 有数值边界的行按从高到低排列，空行保持在末尾便于继续填写
-  bands.sort((a, b) => {
-    if (a.minPercent === null && b.minPercent === null) return 0;
-    if (a.minPercent === null) return 1;
-    if (b.minPercent === null) return -1;
-    return b.minPercent - a.minPercent;
-  });
+  const bands = normalizeBandRows(rawRules.bands, trackKeys);
+  // Only rules that are still the profile's default template inherit its track
+  // scales (e.g. an existing BNDS 4.3 save upgrading to the CNCC 2026–2027
+  // table). Other templates (US 4.0, blank, …) must not silently pick it up.
+  const inheritTrackScales = rawRules.trackScales === undefined
+    && (!rawRules.name || String(rawRules.name).trim() === String(base.name || '').trim());
+  const trackScales = normalizeTrackScales(
+    rawRules.trackScales === undefined && !inheritTrackScales ? {} : rawRules.trackScales,
+    trackKeys,
+    base,
+  );
 
   const rawExclude = rawRules.excludePatterns;
   const excludePatterns = Array.isArray(rawExclude)
@@ -822,6 +923,7 @@ export function normalizeGpaRules(rawRules, fallbackRules = null) {
     excludePatterns,
     bands,
     tracks,
+    trackScales,
   };
 }
 
@@ -981,12 +1083,7 @@ export class StoreCore {
     const effectiveWeightingMode = this.db.settings?.gpaRules?.weightingMode || 'none';
     const unweightedGpa = portfolio.unweightedGpa;
     const weightedGpa = effectiveWeightingMode === 'none' ? unweightedGpa : portfolio.weightedGpa;
-    const coursePercents = {};
-    for (const r of portfolio.results) {
-      if (r.currentPercent !== null && r.currentPercent !== undefined) {
-        coursePercents[r.course.id] = r.currentPercent;
-      }
-    }
+    const { coursePercents, courseGpas, courseGroups } = buildSnapshotCourseData(portfolio, this.db.settings);
 
     // A programme change affects today's result only. Keep earlier days on
     // their original scales so AP points and IB levels never share a curve.
@@ -995,7 +1092,16 @@ export class StoreCore {
     const snaps = this.db.snapshots || [];
     const today = snaps.find((s) => s.dayKey === dayKey);
     if (today || portfolio.primaryGpa !== null || Object.keys(coursePercents).length) {
-      const snap = { at: nowIso, dayKey, profileId, weightedGpa, unweightedGpa, coursePercents };
+      const snap = {
+        at: nowIso,
+        dayKey,
+        profileId,
+        weightedGpa,
+        unweightedGpa,
+        coursePercents,
+        courseGpas,
+        courseGroups,
+      };
       this.db.snapshots = dedupeSnapshotsByDay([...snaps, snap], this.db.settings).snapshots;
     }
     return portfolio;
@@ -1123,7 +1229,8 @@ export class StoreCore {
       next.messages = [];
       next.messagesSyncedAt = null;
     }
-    const newMessageCount = mergeMessages(next, payload.messages, nowIso);
+    const addedMessages = [];
+    const newMessageCount = mergeMessages(next, payload.messages, nowIso, addedMessages);
     next.timetable = mergeSyncedTimetable(next.timetable, payload, next.courses, this.db.settings.bellSchedule, nowIso);
     if (payload.attendance && (payload.attendance.overallRate !== null || payload.attendance.present > 0 || payload.attendance.byCourse?.length > 0)) {
       next.attendance = payload.attendance;
@@ -1189,6 +1296,42 @@ export class StoreCore {
       lessons: entries.filter((e) => e.start || e.period).length,
     };
 
+    // 供扩展后台生成桌面提醒：只收集成绩/评语变化和新增消息摘要，不含新任务等噪声事件。
+    const notifications = [];
+    if (!isSwitchingFromNonLive) {
+      const courseNameById = new Map((next.courses || []).map((c) => [String(c.id), c.name || '']));
+      let gradeCount = 0;
+      for (const event of newEvents) {
+        if (!event || !GRADE_EVENT_TYPES.has(event.type)) continue;
+        if (gradeCount >= 20) break;
+        gradeCount += 1;
+        notifications.push({
+          kind: 'grade',
+          type: event.type,
+          title: event.title || '成绩更新',
+          detail: event.detail || '',
+          courseId: event.courseId ? String(event.courseId) : '',
+          courseName: event.courseId ? (courseNameById.get(String(event.courseId)) || '') : '',
+          taskId: event.taskId ? String(event.taskId) : '',
+          url: event.url || '',
+        });
+      }
+      let messageCount = 0;
+      for (const message of addedMessages) {
+        if (messageCount >= 20) break;
+        messageCount += 1;
+        notifications.push({
+          kind: 'message',
+          type: 'new_message',
+          title: message.title || '新消息',
+          detail: message.detail || '',
+          courseId: message.courseId ? String(message.courseId) : '',
+          courseName: message.courseId ? (courseNameById.get(String(message.courseId)) || '') : '',
+          url: message.url || '',
+        });
+      }
+    }
+
     const portfolio = this.recalculateLatestSnapshot(nowIso);
     healDbInPlace(this.db, nowDate);
     this.save();
@@ -1199,6 +1342,7 @@ export class StoreCore {
       courseCount: next.courses.length,
       taskCount: next.tasks.length,
       newEventsCount: newEvents.length + newMessageCount,
+      notifications,
       unreadCount: buildInbox(this.db).filter((item) => !item.read).length,
       weightedGpa: portfolio.weightedGpa,
       unweightedGpa: portfolio.unweightedGpa,
@@ -1331,13 +1475,23 @@ export class StoreCore {
         read: false,
       },
     ];
-    this.db.snapshots = [
-      { at: new Date(Date.now() - 86400000 * 28).toISOString(), weightedGpa: 4.18, unweightedGpa: 3.92, coursePercents: { '10000101': 92.4, '10000102': 90.8 } },
-      { at: new Date(Date.now() - 86400000 * 21).toISOString(), weightedGpa: 4.22, unweightedGpa: 3.95, coursePercents: { '10000101': 93.1, '10000102': 91.2 } },
-      { at: new Date(Date.now() - 86400000 * 14).toISOString(), weightedGpa: 4.25, unweightedGpa: 3.98, coursePercents: { '10000101': 93.5, '10000102': 91.8 } },
-      { at: new Date(Date.now() - 86400000 * 7).toISOString(), weightedGpa: 4.28, unweightedGpa: 4.01, coursePercents: { '10000101': 93.8, '10000102': 92.1 } },
-      { at: nowIso, weightedGpa: 4.31, unweightedGpa: 4.03, coursePercents: { '10000101': 94.0, '10000102': 92.4 } },
+    const sampleSnapshots = [
+      { at: new Date(Date.now() - 86400000 * 28).toISOString(), weightedGpa: 4.18, unweightedGpa: 3.92 },
+      { at: new Date(Date.now() - 86400000 * 21).toISOString(), weightedGpa: 4.22, unweightedGpa: 3.95 },
+      { at: new Date(Date.now() - 86400000 * 14).toISOString(), weightedGpa: 4.25, unweightedGpa: 3.98 },
+      { at: new Date(Date.now() - 86400000 * 7).toISOString(), weightedGpa: 4.28, unweightedGpa: 4.01 },
+      { at: nowIso, weightedGpa: 4.31, unweightedGpa: 4.03 },
     ];
+    const sampleDrift = [-1.6, -0.9, -0.5, -0.2, 0];
+    this.db.snapshots = sampleSnapshots.map((snap, idx) => {
+      const coursePercents = {};
+      for (const course of sample.courses) {
+        const pct = toNum(course.overallPercent, null);
+        if (pct === null) continue;
+        coursePercents[course.id] = Math.round(Math.max(0, Math.min(100, pct + sampleDrift[idx])) * 10) / 10;
+      }
+      return { ...snap, coursePercents };
+    });
     this.db.lastSyncReport = {
       mode: 'sample_preview',
       syncedAt: nowIso,

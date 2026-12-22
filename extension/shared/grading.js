@@ -44,6 +44,55 @@ export function isFinalCategory(name = '') {
   return /\b(final|exam)\b|期末/i.test(String(name || ''));
 }
 
+/**
+ * Some schools expose their assessment weight groups as "Majors" / "Minors"
+ * (or "Major Tests" / "Minor Quizzes") in ManageBac category names. Keep the
+ * detection profile-agnostic so AP, A-Level and IB workbooks share one rule.
+ */
+export function classifyCategoryGroup(name = '') {
+  const raw = String(name || '').trim();
+  if (!raw) return '';
+  const words = raw.toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  if (/(^| )(?:minor|minors)( |$)/.test(words) || /辅修|小测|次要评估/.test(raw)) return 'minor';
+  if (/(^| )(?:major|majors)( |$)/.test(words) || /主修|大考|主要评估/.test(raw)) return 'major';
+  return '';
+}
+
+function groupFromCategoryRecord(category = {}) {
+  const explicitRaw = category.gpaGroup
+    ?? category.categoryGroup
+    ?? category.assessmentGroup
+    ?? category.group
+    ?? '';
+  const explicit = classifyCategoryGroup(explicitRaw);
+  if (explicit) return explicit;
+  if (category.isMinor === true || category.is_minor === true) return 'minor';
+  if (category.isMajor === true) return 'major';
+  if (category.isMajor === false) return 'minor';
+  return classifyCategoryGroup(category.name);
+}
+
+function summarizeCategoryGroups(categories = [], precision = 2, rounding = 'round') {
+  const out = {
+    major: { percent: null, weight: 0, count: 0 },
+    minor: { percent: null, weight: 0, count: 0 },
+  };
+  for (const group of ['major', 'minor']) {
+    const scored = categories.filter((c) => (
+      c && c.group === group && c.hasScore && c.average !== null && c.weight > 0
+    ));
+    const weight = scored.reduce((sum, c) => sum + c.weight, 0);
+    if (weight <= 0) continue;
+    const percent = scored.reduce((sum, c) => sum + c.average * c.weight, 0) / weight;
+    out[group] = {
+      percent: roundWithMode(percent, precision, rounding),
+      weight: roundWithMode(weight, precision, rounding),
+      count: scored.length,
+    };
+  }
+  return out;
+}
+
 function normalizeTrackMap(rawTracks, legacyBonuses) {
   const out = {};
   const keys = new Set([
@@ -101,6 +150,25 @@ function normalizeBand(b) {
   };
 }
 
+function normalizeTrackScales(rawScales) {
+  const out = {};
+  if (!rawScales || typeof rawScales !== 'object' || Array.isArray(rawScales)) return out;
+  for (const [track, rawScale] of Object.entries(rawScales)) {
+    if (!rawScale || typeof rawScale !== 'object') continue;
+    const bands = Array.isArray(rawScale.bands) ? rawScale.bands.map(normalizeBand).filter(Boolean) : [];
+    if (bands.length === 0) continue;
+    out[track] = {
+      name: String(rawScale.name || '').trim(),
+      maxGpa: toNum(rawScale.maxGpa, null),
+      roundToIntegerAtHalf: rawScale.roundToIntegerAtHalf === undefined || rawScale.roundToIntegerAtHalf === null
+        ? null
+        : Boolean(rawScale.roundToIntegerAtHalf),
+      bands,
+    };
+  }
+  return out;
+}
+
 /**
  * 将 `settings`（含新版 `gpaRules` 或旧版 `gradingScale`）、或直接传入的规则对象归一化为 `gpaRules`。
  */
@@ -132,7 +200,28 @@ export function adaptLegacyScale(settingsOrRules) {
     excludePatterns: Array.isArray(raw.excludePatterns) ? [...raw.excludePatterns] : [],
     bands,
     tracks,
+    trackScales: normalizeTrackScales(raw.trackScales),
   };
+}
+
+function trackScaleFor(rules, track) {
+  if (!rules || !track) return null;
+  return rules.trackScales?.[track] || null;
+}
+
+function sortedValidBands(bands) {
+  return (Array.isArray(bands) ? bands : [])
+    .filter((b) => b.minPercent !== null && b.unweightedGpa !== null)
+    .sort((a, b) => b.minPercent - a.minPercent)
+    .map((b) => ({ ...b }));
+}
+
+function roundHalfForTrack(rules, track) {
+  const scale = trackScaleFor(rules, track);
+  if (scale && scale.roundToIntegerAtHalf !== null && scale.roundToIntegerAtHalf !== undefined) {
+    return Boolean(scale.roundToIntegerAtHalf);
+  }
+  return Boolean(rules?.roundToIntegerAtHalf);
 }
 
 /**
@@ -152,6 +241,11 @@ export function isRulesConfigured(gpaRules) {
       missingCount += 1;
     }
   }
+  for (const scale of Object.values(rules.trackScales || {})) {
+    for (const b of scale?.bands || []) {
+      if (b.minPercent === null || b.unweightedGpa === null) missingCount += 1;
+    }
+  }
   return {
     configured: validBandsCount > 0 && missingCount === 0,
     missingCount,
@@ -159,51 +253,54 @@ export function isRulesConfigured(gpaRules) {
   };
 }
 
-export function effectiveBandThreshold(minPercent, gpaRules) {
+export function effectiveBandThreshold(minPercent, gpaRules, track = '') {
   const m = toNum(minPercent, null);
   if (m === null) return null;
-  if (gpaRules?.roundToIntegerAtHalf && m > 0) {
+  const rules = adaptLegacyScale(gpaRules);
+  if (roundHalfForTrack(rules, track) && m > 0) {
     return roundTo(m - 0.5, 2);
   }
   return m;
 }
 
-export function getSortedBands(gpaRules) {
+export function getSortedBands(gpaRules, track = '') {
   const rules = adaptLegacyScale(gpaRules);
   if (!rules) return [];
-  return rules.bands
-    .filter((b) => b.minPercent !== null && b.unweightedGpa !== null)
-    .sort((a, b) => b.minPercent - a.minPercent)
-    .map((b) => ({ ...b }));
+  const scale = trackScaleFor(rules, track);
+  if (scale) {
+    const scaleBands = sortedValidBands(scale.bands);
+    if (scaleBands.length > 0) return scaleBands;
+  }
+  return sortedValidBands(rules.bands);
 }
 
-export function scoreToBand(percent, gpaRules) {
+export function scoreToBand(percent, gpaRules, track = '') {
   const p = toNum(percent, null);
   const emptyBand = { label: '—', minPercent: null, min: null, unweightedGpa: null, gpa: null, color: '#94A3B8', weightedByTrack: null };
   if (p === null) return emptyBand;
   const rules = adaptLegacyScale(gpaRules);
-  const bands = getSortedBands(rules);
+  const bands = getSortedBands(rules, track);
   if (bands.length === 0) return emptyBand;
-  const evalPct = rules?.roundToIntegerAtHalf ? Math.floor(p + 0.5 + 1e-9) : p;
+  const evalPct = roundHalfForTrack(rules, track) ? Math.floor(p + 0.5 + 1e-9) : p;
   for (const b of bands) {
     if (evalPct >= b.minPercent - 1e-6) return { ...b };
   }
   return { ...bands[bands.length - 1] };
 }
 
-export function bandByLabel(label, gpaRules) {
+export function bandByLabel(label, gpaRules, track = '') {
   if (!label) return null;
   const target = String(label).trim().toUpperCase();
-  return getSortedBands(gpaRules).find((b) => b.label.toUpperCase() === target) || null;
+  return getSortedBands(gpaRules, track).find((b) => b.label.toUpperCase() === target) || null;
 }
 
-export function nextBandAbove(percent, gpaRules) {
+export function nextBandAbove(percent, gpaRules, track = '') {
   const p = toNum(percent, null);
   if (p === null) return null;
   const rules = adaptLegacyScale(gpaRules);
-  const asc = getSortedBands(rules).reverse();
+  const asc = getSortedBands(rules, track).reverse();
   for (const b of asc) {
-    const threshold = effectiveBandThreshold(b.minPercent, rules);
+    const threshold = effectiveBandThreshold(b.minPercent, rules, track);
     if (threshold !== null && threshold > p + 0.005) return b;
   }
   return null;
@@ -221,7 +318,8 @@ export function computeWeightedPoint(band, track, gpaRules, customBonus = null) 
   const mode = rules?.weightingMode || 'additive';
   const noBonusOnFail = rules?.noBonusOnFail !== false;
   const capWeightedGpa = Boolean(rules?.capWeightedGpa);
-  const maxGpa = toNum(rules?.maxGpa, null);
+  const scale = trackScaleFor(rules, track);
+  const maxGpa = toNum(scale?.maxGpa, toNum(rules?.maxGpa, null));
   const gpaPrecision = toNum(rules?.gpaPrecision, 3);
   const rounding = rules?.rounding || 'round';
 
@@ -292,6 +390,7 @@ export function normalizeCategories(rawCategories = [], overrideCategories = nul
     letter: c.letter || '',
     taskCount: toNum(c.taskCount, null),
     isFinal: c.isFinal !== undefined ? Boolean(c.isFinal) : isFinalCategory(c.name),
+    group: groupFromCategoryRecord(c),
     inferredWeight: false,
   }));
 
@@ -340,7 +439,12 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const includeInGpa = override.includeInGpa !== undefined
     ? Boolean(override.includeInGpa)
     : (course.includeInGpa !== false || course.track === 'ib_core') && !excludedByPattern && trackIncludeInGpa;
-  const targetLabel = bandByLabel(override.targetLabel, rules)?.label || rules?.defaultTargetLabel || 'A+';
+  const trackBands = getSortedBands(rules, track);
+  const defaultTrackTarget = bandByLabel(rules?.defaultTargetLabel, rules, track)?.label
+    || trackBands[0]?.label
+    || rules?.defaultTargetLabel
+    || 'A+';
+  const targetLabel = bandByLabel(override.targetLabel, rules, track)?.label || defaultTrackTarget;
 
   // 处理假设作业（simulation.hypotheticalTasks）
   const hypotheticalTasks = Array.isArray(simulation.hypotheticalTasks)
@@ -410,7 +514,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
       simulatedAverage: simVal,
       hypotheticalCount,
       effectiveAverage,
-      band: scoreToBand(effectiveAverage, rules),
+      band: scoreToBand(effectiveAverage, rules, track),
     };
   });
 
@@ -423,8 +527,8 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
   const officialLetter = String(course.overallLetter || course.overallGrade || '').trim()
     .replace(/^([1-7])\s*\/\s*7$/, '$1').replace(/＊/g, '*');
   const programmeGrades = ['ibdp-newui', 'alevel-classic'].includes(rules?.profileId);
-  const manualBand = bandByLabel(override.gradeLabel, rules);
-  const reportedBand = (programmeGrades || currentPercent === null) ? bandByLabel(officialLetter, rules) : null;
+  const manualBand = bandByLabel(override.gradeLabel, rules, track);
+  const reportedBand = (programmeGrades || currentPercent === null) ? bandByLabel(officialLetter, rules, track) : null;
   const directBand = manualBand || reportedBand;
   const gradeSource = manualBand ? 'manual' : reportedBand ? 'reported' : currentPercent !== null ? 'percent' : '';
   const canSimulate = currentPercent !== null;
@@ -492,9 +596,9 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     effectivePercent = computedEffective;
   }
 
-  const currentBand = directBand || scoreToBand(currentPercent, rules);
+  const currentBand = directBand || scoreToBand(currentPercent, rules, track);
   const hasSimulation = simulatedFinal !== null || (canSimulate && hasAnyHypOrOverride && computedEffective !== null);
-  const effectiveBand = hasSimulation ? scoreToBand(effectivePercent, rules) : currentBand;
+  const effectiveBand = hasSimulation ? scoreToBand(effectivePercent, rules, track) : currentBand;
   const unweightedPoint = effectiveBand.unweightedGpa !== null
     ? roundWithMode(effectiveBand.unweightedGpa, gpaPrecision, rounding)
     : null;
@@ -504,10 +608,10 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     : null;
 
   // 为所有等级计算「期末至少要考多少分」反推矩阵（支持 .5 四舍五入实际过线）
-  const targetMatrix = (canSimulate ? getSortedBands(rules) : [])
+  const targetMatrix = (canSimulate ? getSortedBands(rules, track) : [])
     .filter((b) => b.minPercent > 0)
     .map((band) => {
-      const effThreshold = effectiveBandThreshold(band.minPercent, rules);
+      const effThreshold = effectiveBandThreshold(band.minPercent, rules, track);
       const req = solveRequiredFinal({
         targetPercent: effThreshold,
         preFinalContribution,
@@ -529,11 +633,11 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
       };
     });
 
-  const sortedBands = getSortedBands(rules);
-  const targetBand = bandByLabel(targetLabel, rules) || sortedBands[0] || null;
+  const sortedBands = getSortedBands(rules, track);
+  const targetBand = bandByLabel(targetLabel, rules, track) || sortedBands[0] || null;
   const reqForTarget = canSimulate && targetBand
     ? solveRequiredFinal({
-      targetPercent: effectiveBandThreshold(targetBand.minPercent, rules),
+      targetPercent: effectiveBandThreshold(targetBand.minPercent, rules, track),
       preFinalContribution,
       finalWeight: normalizedFinalWeight,
       currentPercent,
@@ -542,10 +646,10 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     })
     : null;
 
-  const nextBand = directBand && directBand.label !== scoreToBand(currentPercent, rules).label
-    ? null : nextBandAbove(currentPercent, rules);
+  const nextBand = directBand && directBand.label !== scoreToBand(currentPercent, rules, track).label
+    ? null : nextBandAbove(currentPercent, rules, track);
   const gapToNext = nextBand && currentPercent !== null
-    ? roundWithMode(effectiveBandThreshold(nextBand.minPercent, rules) - currentPercent, precision, rounding)
+    ? roundWithMode(effectiveBandThreshold(nextBand.minPercent, rules, track) - currentPercent, precision, rounding)
     : null;
 
   return {
@@ -557,6 +661,7 @@ export function evaluateCourse(course, settings = {}, simulation = {}) {
     includeInGpa,
     targetLabel,
     categories: detailedCategories,
+    categoryGroups: summarizeCategoryGroups(detailedCategories, precision, rounding),
     hasCategories,
     earnedWeight: roundWithMode(earnedWeight, precision, rounding),
     remainingWeight,
@@ -655,7 +760,7 @@ export function evaluatePortfolio(courses = [], settings = {}, simulations = {})
     .filter((r) => r.includeInGpa && r.nextBand && r.gapToNext !== null)
     .map((r) => {
       const req = solveRequiredFinal({
-        targetPercent: effectiveBandThreshold(r.nextBand.minPercent, rules),
+        targetPercent: effectiveBandThreshold(r.nextBand.minPercent, rules, r.track),
         preFinalContribution: r.preFinalContribution,
         finalWeight: r.finalWeight,
         currentPercent: r.currentPercent,

@@ -1,5 +1,5 @@
 /**
- * 纯 Node 生成 ManageBac+ v0.2 图标（深岩灰 #0F172A → 翠青 #0D9488 渐变圆角）
+ * 纯 Node 生成 ManageBac+ 图标（十一配色：校门朱红 #E9503D → 红砖 #8B2F25 渐变圆角 + 暖白 M+）
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -43,9 +43,10 @@ function render(size) {
       if (d > r) continue;
       const a = Math.max(0, Math.min(1, r - d + 0.7));
       const t = (x + y) / (2 * size);
-      let cr = Math.round(15 + (13 - 15) * t);
-      let cg = Math.round(23 + (148 - 23) * t);
-      let cb = Math.round(42 + (136 - 42) * t);
+      // 十一配色：校门朱红 #E9503D → 红砖 #8B2F25
+      let cr = Math.round(233 + (139 - 233) * t);
+      let cg = Math.round(80 + (47 - 80) * t);
+      let cb = Math.round(61 + (37 - 61) * t);
 
       const nx = (x + 0.5) / size;
       const ny = (y + 0.5) / size;
@@ -56,7 +57,7 @@ function render(size) {
       const dr = ny >= 0.29 && ny <= 0.59 && Math.abs((0.59 - nx) - (ny - 0.29) * 0.6) < s * 0.55;
       const ph = nx >= 0.69 && nx <= 0.88 && Math.abs(ny - 0.42) < s * 0.46;
       const pv = ny >= 0.32 && ny <= 0.52 && Math.abs(nx - 0.785) < s * 0.46;
-      if (left || right || dl || dr || ph || pv) { cr = 255; cg = 255; cb = 255; }
+      if (left || right || dl || dr || ph || pv) { cr = 255; cg = 248; cb = 239; }
 
       buf[i] = cr; buf[i + 1] = cg; buf[i + 2] = cb; buf[i + 3] = Math.round(a * 255);
     }

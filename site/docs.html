@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" class="no-js">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>文档中心 — ManageBac+ v0.6.1</title>
+  <meta name="description" content="ManageBac+ 完整文档：安装扩展、首次同步、首页与 GPA、成绩趋势、GPA 规则与 CNCC 表格、作业 DDL、智能课表、消息中心、桌面提醒与精准校时、隐私、常见问题、开发架构与更新日志。" />
+  <meta name="author" content="SCP7097 &amp;&amp; NikiTheBear" />
+  <link rel="canonical" href="https://scp7097.github.io/SCP7097-NikiTheBear/docs.html" />
+  <meta property="og:url" content="https://scp7097.github.io/SCP7097-NikiTheBear/docs.html" />
+  <meta name="theme-color" content="#f6f0e6" />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script>
+    document.documentElement.classList.remove('no-js');
+    try {
+      var savedTheme = localStorage.getItem('mbp-site-theme');
+      if (savedTheme === 'dark' || savedTheme === 'light') document.documentElement.dataset.theme = savedTheme;
+      else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.theme = 'dark';
+    } catch (e) {}
+  </script>
+</head>
+<body class="page-docs" id="doc-top">
+  <a class="skip-link" href="#doc-main">跳到正文</a>
+  <div class="read-progress" aria-hidden="true"><span id="read-progress-bar"></span></div>
+
+  <!-- ============ Header ============ -->
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ManageBac+ 首页">
+        <img src="assets/favicon.svg" alt="" width="36" height="36" />
+        <span class="brand-text">
+          <span class="brand-name">ManageBac<span class="plus">+</span></span>
+          <span class="brand-sub">ACADEMIC WORKBENCH</span>
+        </span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="index.html">首页</a>
+        <a href="index.html#features">核心功能</a>
+        <a href="index.html#gpa-lab">GPA 实验室</a>
+        <a href="index.html#alerts">提醒与校时</a>
+        <a href="docs.html" class="is-active" aria-current="page">文档</a>
+        <a href="#architecture">架构</a>
+      </nav>
+      <div class="header-actions">
+        <button class="search-trigger" type="button" data-search-open aria-label="搜索文档（快捷键 Ctrl 或 Command + K）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+          <span>搜索文档…</span>
+          <kbd data-shortcut-hint>⌘K</kbd>
+        </button>
+        <a class="icon-btn" href="https://github.com/NikiTheBear/managebac-plus" target="_blank" rel="noopener" aria-label="在 GitHub 查看源码" title="GitHub 源码">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85V21c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
+        </a>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换深色 / 浅色主题" title="切换主题">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        </button>
+        <a class="btn btn-primary btn-sm header-cta" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+          下载扩展
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+        </a>
+        <button class="icon-btn menu-toggle" id="menu-toggle" type="button" aria-label="打开导航菜单" aria-expanded="false" aria-controls="mobile-drawer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <a class="mobile-link" href="index.html">首页 <span>HOME</span></a>
+    <a class="mobile-link" href="index.html#features">核心功能 <span>FEATURES</span></a>
+    <a class="mobile-link" href="index.html#gpa-lab">GPA 实验室 <span>GPA LAB</span></a>
+    <a class="mobile-link is-active" href="docs.html">文档中心 <span>DOCS</span></a>
+    <a class="mobile-link" href="#quickstart">快速开始 <span>START</span></a>
+    <a class="mobile-link" href="#gpa-rules">GPA 规则 <span>RULES</span></a>
+    <div class="mobile-foot">
+      <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>下载纯扩展版 v0.6.1</a>
+      <a class="btn btn-outline" href="index.html">返回介绍首页</a>
+    </div>
+  </div>
+
+  <!-- mobile docs bar -->
+  <div class="docs-mobile-bar">
+    <button class="docs-menu-btn" id="docs-menu-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 7h16M4 12h12M4 17h8"/></svg>
+      文档目录
+    </button>
+    <span class="dmb-current" id="dmb-current">ManageBac+ 文档</span>
+  </div>
+
+  <div class="docs-shell container">
+    <!-- ============ Sidebar ============ -->
+    <aside class="docs-sidebar" id="docs-sidebar" aria-label="文档目录">
+      <div class="sidebar-head">
+        <span class="sidebar-title">文档目录</span>
+        <button class="icon-btn sidebar-close" id="docs-sidebar-close" type="button" aria-label="关闭文档目录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <nav class="docs-nav" aria-label="文档章节">
+        <div class="docs-nav-group">
+          <div class="docs-nav-label">开始</div>
+          <a href="#quickstart" class="is-active">快速开始</a>
+          <a href="#install">安装扩展</a>
+          <a href="#first-sync">首次同步与界面导览</a>
+        </div>
+        <div class="docs-nav-group">
+          <div class="docs-nav-label">功能指南</div>
+          <a href="#home">首页与总 GPA</a>
+          <a href="#trends">成绩趋势</a>
+          <a href="#gpa-rules">GPA 与课程体系</a>
+          <a href="#tasks">作业与 DDL</a>
+          <a href="#schedule">轮转智能课表</a>
+          <a href="#inbox">消息中心</a>
+          <a href="#alerts">桌面提醒与精准校时</a>
+        </div>
+        <div class="docs-nav-group">
+          <div class="docs-nav-label">参考</div>
+          <a href="#browsers">浏览器支持</a>
+          <a href="#privacy">隐私与安全</a>
+          <a href="#faq">常见问题</a>
+          <a href="#architecture">开发与架构</a>
+          <a href="#changelog">更新日志</a>
+        </div>
+      </nav>
+      <div class="sidebar-card">
+        <span>当前版本</span>
+        <strong>v0.6.1</strong>
+        <a href="#changelog">查看更新日志 →</a>
+      </div>
+    </aside>
+    <div class="docs-sidebar-backdrop" id="docs-sidebar-backdrop" hidden></div>
+
+    <!-- ============ Main article ============ -->
+    <main class="doc-content" id="doc-main">
+      <div class="doc-hero">
+        <div class="breadcrumbs"><a href="index.html">首页</a><span>/</span><span>文档</span></div>
+        <div class="doc-title-row">
+          <div>
+            <h1>ManageBac+ 文档</h1>
+            <p>从安装、首次同步到 GPA 规则、桌面提醒与开发架构，一份写给 AP / A-Level / IB DP 学生的完整使用手册。</p>
+          </div>
+          <div class="doc-meta-card">
+            <span>适用版本</span>
+            <strong>v0.6.1</strong>
+            <span>更新于 2026-12-22 · 约 16 分钟阅读</span>
+          </div>
+        </div>
+        <div class="doc-quick-links">
+          <a class="quick-pill" href="#quickstart"><i>01</i>3 分钟上手</a>
+          <a class="quick-pill" href="#install"><i>02</i>安装扩展</a>
+          <a class="quick-pill" href="#gpa-rules"><i>03</i>GPA 规则</a>
+          <a class="quick-pill" href="#alerts"><i>04</i>提醒与校时</a>
+          <a class="quick-pill" href="#faq"><i>05</i>常见问题</a>
+        </div>
+      </div>
+
+      <!-- ===== Quickstart ===== -->
+      <section class="doc-section" id="quickstart">
+        <h2>快速开始 <a class="anchor" href="#quickstart" aria-label="链接到快速开始">#</a></h2>
+        <p>ManageBac+ 默认以<strong>零服务器纯扩展模式</strong>运行：下载一个 ZIP、解压、加载到 Chromium 浏览器，然后登录 ManageBac 点一次同步。整个流程不需要 Node.js、命令行或任何云端账号。</p>
+        <div class="doc-cards">
+          <div class="doc-card">
+            <span class="dc-num">01</span>
+            <b>下载并解压</b>
+            <p>获取 <code>managebac-plus-extension-0.6.1.zip</code>，解压到固定目录，确认根目录直接包含 <code>manifest.json</code>。</p>
+          </div>
+          <div class="doc-card">
+            <span class="dc-num">02</span>
+            <b>加载扩展</b>
+            <p>打开 <code>chrome://extensions</code> 或 <code>edge://extensions</code>，开启开发者模式，点击「加载已解压的扩展程序」。</p>
+          </div>
+          <div class="doc-card">
+            <span class="dc-num">03</span>
+            <b>登录并同步</b>
+            <p>登录学校 ManageBac 学生端，点击工具栏里的 ManageBac+ Collector →「同步全部课程和课表」。</p>
+          </div>
+        </div>
+        <h3>完成后你将拥有</h3>
+        <ul class="bullets">
+          <li><b>离线内置工作台</b>：首页、单科页、成绩趋势、GPA 与算分、作业与 DDL、轮转课表、消息中心与规则配置。</li>
+          <li><b>三套课程模板</b>：BNDS AP、A-Level 与 IB DP，可编辑并支持 JSON 导入 / 导出。</li>
+          <li><b>桌面提醒与精准校时</b>：上课、老师新消息、成绩 / 评语更新三类系统通知。</li>
+          <li><b>数据自主</b>：全部保存在本机 <code>chrome.storage.local</code>，支持 JSON 备份迁移。</li>
+        </ul>
+        <div class="callout tip">
+          <span class="co-ico">TIP</span>
+          <p><strong>需要本地文件镜像？</strong> 完整包额外提供可选的本地服务（<code>127.0.0.1:4321</code>）、<code>data/db.json</code>、SSE 实时推送与开机自启动，需要 <strong>Node.js ≥ 20</strong>。日常使用优先推荐纯扩展版。详见 <a class="inline-link" href="#install-full">完整包安装</a>。</p>
+        </div>
+        <div class="callout info">
+          <span class="co-ico">i</span>
+          <p><strong>浏览器范围：</strong> 支持 Google Chrome、Microsoft Edge（推荐），以及 Brave、Opera、Vivaldi 等 Chromium 内核浏览器；暂不支持 Firefox 与 Safari。</p>
+        </div>
+      </section>
+
+      <!-- ===== Install ===== -->
+      <section class="doc-section" id="install">
+        <h2>安装扩展 <a class="anchor" href="#install" aria-label="链接到安装扩展">#</a></h2>
+        <p>两种安装方式使用同一套扩展代码，区别只在于是否需要可选的本地服务。首次安装请先阅读 <a class="inline-link" href="#browsers">浏览器支持</a> 中的扩展管理页地址。</p>
+
+        <h3 id="install-extension">方式一 · 零服务器纯扩展版（推荐）</h3>
+        <ol class="numbered">
+          <li>下载 <a class="inline-link" href="downloads/managebac-plus-extension-0.6.1.zip" download><code>managebac-plus-extension-0.6.1.zip</code></a>，解压到一个固定目录（不要放在临时下载目录中随意删除）。Windows 可用 <code>D:\ManageBacPlus-Extension</code>；macOS 可用 <code>~/Projects/managebac-plus-extension</code>。</li>
+          <li>确认解压根目录直接包含 <code>manifest.json</code>：
+            <div class="code-wrap">
+              <pre class="code-block"><code>managebac-plus-extension-0.6.1/
+├─ manifest.json      <span class="c">← 加载扩展时选择这一层目录</span>
+├─ background.js
+├─ content.js
+├─ popup.html / popup.js
+├─ workbench/         <span class="c">← 内置离线工作台</span>
+├─ shared/
+├─ profiles/
+└─ icons/</code></pre>
+              <button class="code-copy" type="button" data-copy>复制</button>
+            </div>
+          </li>
+          <li>打开对应浏览器的扩展管理页（Chrome 为 <code>chrome://extensions</code>，Edge 为 <code>edge://extensions</code>），开启右上角 <strong>开发者模式</strong>。</li>
+          <li>点击 <strong>加载已解压的扩展程序</strong>（英文界面为 <strong>Load unpacked</strong>），选择包含 <code>manifest.json</code> 的解压目录。</li>
+          <li>如果工具栏没有图标，打开浏览器扩展菜单，将 <strong>ManageBac+ Collector</strong> 固定到工具栏。</li>
+          <li>登录学校 ManageBac 学生端（如 <code>https://bnds.managebac.cn</code> 或 <code>*.managebac.com</code>），点击扩展图标 → <strong>同步全部课程和课表</strong>。</li>
+          <li>在弹窗中点击 <strong>打开工作台</strong>、<strong>消息中心</strong> 或 <strong>课程体系与规则</strong>。所有数据保存在本机浏览器 <code>chrome.storage.local</code>。</li>
+          <li>如需桌面提醒：从弹窗进入 <strong>打开工作台 → 智能课表 → 🔔 提醒设置</strong>，确认开关并点击「立即校时」查看授时来源与偏差。</li>
+        </ol>
+        <div class="callout warn">
+          <span class="co-ico">!</span>
+          <p><strong>能读到课程，但成绩一直为 0？</strong> 请先确认 ManageBac 课程页本身已经显示成绩，再进入扩展详情，将 <strong>网站访问权限 / 站点访问权限 / Site access</strong> 设为 <strong>在所有网站上 / On all sites</strong>（或点击同步时允许访问 ManageBac）。扩展需要在后台打开课程页读取分类均分，这与 Node.js 无关。设置后可在工作台右上角点击 <strong>同步 ManageBac</strong> 重新触发完整采集。</p>
+        </div>
+        <div class="callout info">
+          <span class="co-ico">i</span>
+          <p><strong>更新纯扩展版：</strong> 先在工作台导出 JSON 备份；解压新版覆盖（或加载新目录）后，在扩展管理页点击 <strong>重新加载</strong>，再刷新 ManageBac 页面。</p>
+        </div>
+
+        <h3 id="install-full">方式二 · 完整包 / 本地服务器版（可选）</h3>
+        <p>如果你需要本地文件存储（<code>data/db.json</code>）、本地服务地址 <code>http://127.0.0.1:4321</code>、SSE 实时推送或开机自启动，可以使用完整包。需要 <strong>Node.js 20 或更高版本</strong>，全程零第三方 npm 依赖，无需 <code>npm install</code>。</p>
+        <ol class="numbered">
+          <li>安装 <a class="inline-link" href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+</a> LTS 版本。</li>
+          <li>下载 <code>managebac-plus-0.6.1.zip</code> 并解压到固定目录：Windows 例如 <code>D:\ManageBacPlus</code>；macOS <strong>建议放在 <code>~/Projects/managebac-plus</code></strong>。</li>
+          <li>启动本地服务：Windows 双击 <code>start-windows.bat</code>；macOS 双击 <code>start-macos.command</code>（或在目录内执行 <code>npm start</code>）。请保持窗口打开。</li>
+          <li>访问 <code>http://127.0.0.1:4321/api/health</code>，返回包含 <code>"version":"0.6.1"</code> 的 JSON 即表示服务正常。</li>
+          <li>按方式一步骤加载解压目录中的 <strong><code>extension/</code> 子文件夹</strong>。</li>
+          <li>本地服务运行时，弹窗状态变为 <strong>扩展 + 本地服务</strong>，底部显示 <code>本地服务 4321 ↗</code>。每次同步会先写入浏览器存储，再静默镜像到 <code>data/db.json</code>；关闭本地服务后纯扩展工作台仍可正常使用。</li>
+        </ol>
+        <p>可按需配置开机自启动：</p>
+        <div class="code-wrap">
+          <pre class="code-block"><code>npm run autostart:install    <span class="c"># 安装开机自启动</span>
+npm run autostart:status     <span class="c"># 查看运行状态</span>
+npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></code></pre>
+          <button class="code-copy" type="button" data-copy>复制</button>
+        </div>
+        <div class="callout warn">
+          <span class="co-ico">!</span>
+          <p><strong>macOS TCC 权限提示：</strong> 如果把项目放在 <code>~/Desktop</code>、<code>~/Documents</code> 或 <code>~/Downloads</code>，macOS 隐私保护可能拦截 LaunchAgent 读取文件，导致开机自启动失败。请移至 <code>~/Projects/managebac-plus</code> 再重新执行 <code>npm run autostart:install</code>，或直接使用零服务器纯扩展版。</p>
+        </div>
+        <div class="callout info">
+          <span class="co-ico">i</span>
+          <p><strong>提醒仍然由扩展提供：</strong> 本地服务器网页 <code>http://127.0.0.1:4321</code> 无法发送系统通知。桌面提醒与精准校时请始终从扩展弹窗的 <strong>打开工作台</strong> 进入配置。更新完整包时，覆盖文件前请先关闭本地服务并<strong>保留 <code>data/</code> 目录</strong>。</p>
+        </div>
+      </section>
+
+      <!-- ===== First sync ===== -->
+      <section class="doc-section" id="first-sync">
+        <h2>首次同步与界面导览 <a class="anchor" href="#first-sync" aria-label="链接到首次同步">#</a></h2>
+        <p>点击工具栏中的扩展图标即可打开弹窗。弹窗负责同步控制与状态概览，具体的学习视图全部在内置工作台里。</p>
+        <h3>扩展弹窗</h3>
+        <ul class="bullets">
+          <li><b>状态标签</b>：仅扩展运行时显示「零服务器 · 就绪」；检测到本地服务在线时显示「扩展 + 本地服务」。</li>
+          <li><b>核心数字</b>：当前 GPA（无加权模式下只显示当前 GPA）、加权 GPA（若启用加权）与已同步课程数。</li>
+          <li><b>自动同步</b>：勾选「自动同步全部课程」，可选间隔 <code>30 秒</code>、<code>60 秒</code>、<code>5 分钟</code>、<code>15 分钟</code>（默认 60 秒）。需要至少一个已登录的 ManageBac 标签页保持打开。</li>
+          <li><b>四个入口</b>：「同步全部课程和课表」「打开工作台」「消息中心」「课程体系与规则」。</li>
+          <li><b>同步摘要</b>：上次同步显示有总评的科目数、有分类均分的科目数、任务数、课表天数 / 节数、采集模式与时间。</li>
+          <li><b>十一配色主题</b>：内置「十一配色」浅色与深色两套皮肤（红砖、校门朱红、晴空蓝、暖石白）。工作台侧边栏左下角的「🌙 十一深色 / ☀️ 十一浅色」可一键切换并保存；扩展弹窗、页内 MB+ 菜单与工具栏图标同步换肤。</li>
+        </ul>
+        <h3>工作台路由一览</h3>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>路由</th><th>页面</th><th>主要用途</th></tr></thead>
+            <tbody>
+              <tr><td><code>#home</code></td><td><b>首页</b></td><td>总 GPA、单科柱状图、近期动态与 DDL、提分机会</td></tr>
+              <tr><td><code>#course/&lt;课程ID&gt;</code></td><td><b>单科详情</b></td><td>该课程作业、消息、成绩详情与独立 GPA 模拟器</td></tr>
+              <tr><td><code>#history</code></td><td><b>成绩趋势</b></td><td>总 GPA、单科总评与 Major / Minor 曲线</td></tr>
+              <tr><td><code>#gpa</code></td><td><b>GPA 与算分</b></td><td>各科成绩、分类均分与总览</td></tr>
+              <tr><td><code>#tasks</code></td><td><b>作业与 DDL</b></td><td>待办筛选、日期条、月历、手动任务、<code>.ics</code> 导出</td></tr>
+              <tr><td><code>#schedule</code></td><td><b>智能课表</b></td><td>今天 / 明天 / 周视图、轮转课表、提醒设置</td></tr>
+              <tr><td><code>#messages</code> / <code>#messages/&lt;课程ID&gt;</code></td><td><b>消息中心</b></td><td>通知、动态、私信摘要与本地识别的学习动态</td></tr>
+              <tr><td><code>#gpa-rules</code></td><td><b>课程体系与规则</b></td><td>选择 Profile、编辑分界表、加权方式、排除规则</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout tip">
+          <span class="co-ico">TIP</span>
+          <p><strong>想先看看界面？</strong> 在空工作台中可以手动载入「预览样例」。预览数据明确标注为样例，课程命名与分类结构对齐 BNDS New UI，绝不冒充真实同步数据。</p>
+        </div>
+      </section>
+
+      <!-- ===== Home ===== -->
+      <section class="doc-section" id="home">
+        <h2>首页与总 GPA <a class="anchor" href="#home" aria-label="链接到首页与总 GPA">#</a></h2>
+        <p>首页（<code>#home</code>）是你的学术驾驶舱：把总 GPA、每一门课的表现、最近发生的事情与即将到期的任务放在同一屏里。</p>
+        <div class="feature-notes">
+          <div class="feature-note"><span>总 GPA</span><b>主绩点与目标差距</b><p>按当前规则计算主 GPA（加权或未加权），同时展示另一口径与目标差距；无加权模式下自动切换为单一 GPA 口径。</p></div>
+          <div class="feature-note"><span>单科柱状图</span><b>一眼看出哪门课在拉分</b><p>每根柱显示科目 GPA、等级与百分比；点击柱子或科目卡片进入单科页。</p></div>
+          <div class="feature-note"><span>近期动态</span><b>可配置 N 小时窗口</b><p>展示最近 N 小时内的事件，小时数可在设置中调整（1–720 小时，默认 24 小时）。</p></div>
+          <div class="feature-note"><span>提分机会</span><b>把精力花在刀刃上</b><p>结合分类权重与当前均分提示更有提分空间的任务与分类，同时列出近期 DDL。</p></div>
+        </div>
+        <h3>单科详情页</h3>
+        <p>访问 <code>#course/&lt;课程ID&gt;</code> 可查看该课程的总评、分类权重与均分、作业与评语、相关消息，以及只针对这一门课的独立 GPA 模拟器。这也是成绩 / 评语桌面通知的默认跳转目标。</p>
+      </section>
+
+      <!-- ===== Trends ===== -->
+      <section class="doc-section" id="trends">
+        <h2>成绩趋势 <a class="anchor" href="#trends" aria-label="链接到成绩趋势">#</a></h2>
+        <p>成绩趋势（<code>#history</code>）按本地自然日去重记录 GPA 快照，用折线图追踪总 GPA 与每门学科的总评曲线，并按 ManageBac 分类标签自动识别 <strong>Major / Minor</strong> 曲线。</p>
+        <ul class="bullets">
+          <li><b>历史回填估算</b>：刚安装、只有 1 条快照时，会使用已出分作业的日期回填估算历史；未登分、缺交或尚未批改的任务不计入。</li>
+          <li><b>悬停查看</b>：把鼠标停在任意数据日期上，可查看当天各条曲线对应的 GPA 数值。</li>
+          <li><b>多体系共用</b>：AP、A-Level 与 IB DP 共用同一套趋势视图，曲线按当前 Profile 的规则换算。</li>
+          <li><b>快照是正式来源</b>：回填估算只用于补齐早期日期；之后每个自然日的真实快照会继续累积。</li>
+        </ul>
+        <div class="callout info">
+          <span class="co-ico">i</span>
+          <p>趋势页上的估算历史适合观察方向，不应当作学校官方成绩记录。正式成绩请以 ManageBac 与学校成绩单为准。</p>
+        </div>
+      </section>
+
+      <!-- ===== GPA rules ===== -->
+      <section class="doc-section" id="gpa-rules">
+        <h2>GPA 与课程体系 <a class="anchor" href="#gpa-rules" aria-label="链接到 GPA 与课程体系">#</a></h2>
+        <p>在 <strong>课程体系与规则</strong>（<code>#gpa-rules</code>）中，你可以选择课程体系模板，核对百分比分界线、绩点表、排除规则与逐科设置。所有模板都可以可视化编辑，并支持 JSON 导入 / 导出。</p>
+
+        <h3>支持的 Profiles</h3>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>Profile</th><th>适用体系</th><th>状态</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td><code>bnds-ap-newui</code></td><td><b>BNDS 新界面 · AP / PreAP / DD / CNCC</b></td><td class="ok nowrap">主力维护</td><td>4.3 制；内置 CNCC 2026–2027 专属 GPA 表</td></tr>
+              <tr><td><code>alevel-classic</code></td><td><b>A-Level / AS / IGCSE</b></td><td class="nowrap">可编辑模板</td><td>A*–U 等级或百分比估算 4.0 制绩点</td></tr>
+              <tr><td><code>ibdp-newui</code></td><td><b>IB DP · HL / SL / Core</b></td><td class="nowrap">可编辑模板</td><td>1–7 分制；CAS、EE、TOK 默认不计入</td></tr>
+              <tr><td><code>myp-criteria</code></td><td><b>IBMYP Criteria A–D</b></td><td class="no nowrap">规划中</td><td>蓝本：Criteria 趋势、Best-fit、SA 与 Personal Project</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="gpa-bnds">BNDS AP 通用等级表</h3>
+        <p>适用于 AP、PreAP 与 DD 课程的默认等级换算。总分为 4.3 制、无加权，默认开启「定级前 .5 四舍五入」，PE、体育、Advisory、Homeroom 等按排除规则不计入总 GPA。</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>等级</th><th>最低百分比</th><th>绩点</th></tr></thead>
+            <tbody>
+              <tr><td><b>A+</b></td><td>95%</td><td>4.30</td></tr>
+              <tr><td><b>A</b></td><td>90%</td><td>4.00</td></tr>
+              <tr><td><b>A-</b></td><td>85%</td><td>3.75</td></tr>
+              <tr><td><b>B</b></td><td>80%</td><td>3.50</td></tr>
+              <tr><td><b>C</b></td><td>70%</td><td>3.00</td></tr>
+              <tr><td><b>D</b></td><td>60%</td><td>2.00</td></tr>
+              <tr><td><b>F</b></td><td>0%</td><td>0.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">以上为 <code>bnds-ap-newui</code> 内置默认值，可在规则页按学校最新手册自行修改。</p>
+
+        <h3 id="gpa-cncc">CNCC 2026–2027 专属 GPA 表</h3>
+        <p>BNDS 模板为 CNCC 课程单独维护了一张成绩表，与 AP / PreAP / DD 的通用等级表分开编辑。地理、历史、政治等以百分制呈现的 CNCC 课程按此表换算：</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>等级</th><th>百分制区间</th><th>绩点</th></tr></thead>
+            <tbody>
+              <tr><td><b>A*</b></td><td>94.50 – 100</td><td>4.30</td></tr>
+              <tr><td><b>A</b></td><td>89.50 – 94.49</td><td>4.15</td></tr>
+              <tr><td><b>A-</b></td><td>84.50 – 89.49</td><td>4.00</td></tr>
+              <tr><td><b>B</b></td><td>69.50 – 84.49</td><td>3.00</td></tr>
+              <tr><td><b>C</b></td><td>59.50 – 69.49</td><td>2.00</td></tr>
+              <tr><td><b>F</b></td><td>0 – 59.49</td><td>0.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout info">
+          <span class="co-ico">i</span>
+          <p><strong>为什么关闭「定级前四舍五入到整数」？</strong> CNCC 表的边界本身已经精确到 <code>.50</code>（如 89.50 为 A），若先取整会改变临界成绩的等级。因此 CNCC 专属表使用独立设置，不套用通用表的取整开关。</p>
+        </div>
+
+        <h3 id="gpa-other">A-Level 与 IB DP 默认模板</h3>
+        <p>两套模板同样是内置<strong>可编辑默认换算</strong>，请按所在学校手册核对或调整后再使用。</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>A-Level / AS / IGCSE</th><th>最低百分比</th><th>默认绩点</th></tr></thead>
+            <tbody>
+              <tr><td><b>A*</b></td><td>90%</td><td>4.00</td></tr>
+              <tr><td><b>A</b></td><td>80%</td><td>3.80</td></tr>
+              <tr><td><b>B</b></td><td>70%</td><td>3.30</td></tr>
+              <tr><td><b>C</b></td><td>60%</td><td>2.70</td></tr>
+              <tr><td><b>D</b></td><td>50%</td><td>2.00</td></tr>
+              <tr><td><b>E</b></td><td>40%</td><td>1.00</td></tr>
+              <tr><td><b>U</b></td><td>0%</td><td>0.00</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>IB DP（1–7 分制）</th><th>最低百分比</th><th>默认绩点</th></tr></thead>
+            <tbody>
+              <tr><td><b>7</b></td><td>85%</td><td>7</td></tr>
+              <tr><td><b>6</b></td><td>72%</td><td>6</td></tr>
+              <tr><td><b>5</b></td><td>60%</td><td>5</td></tr>
+              <tr><td><b>4</b></td><td>48%</td><td>4</td></tr>
+              <tr><td><b>3</b></td><td>36%</td><td>3</td></tr>
+              <tr><td><b>2</b></td><td>24%</td><td>2</td></tr>
+              <tr><td><b>1</b></td><td>0%</td><td>1</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">IB DP 会区分 HL、SL 与未标级别的 DP 课程；CAS、EE、TOK 归为 IB 核心，默认不计入总绩点。</p>
+
+        <h3>规则引擎能做什么</h3>
+        <ul class="bullets">
+          <li><b>三种加权模式</b>：无加权（<code>none</code>）、<code>additive</code> 加分制（按 track 设置 bonus）与独立 <code>table</code> 加权表（每个等级 × 每个 track 单独填绩点）。</li>
+          <li><b>数值处理</b>：定级前是否四舍五入到整数、百分比小数位 <code>precision</code>、GPA 展示位数 <code>gpaPrecision</code>、加权上限、不及格不加分等。</li>
+          <li><b>排除规则</b>：用正则排除 PE、体育、Advisory、Homeroom、Self Study、Study Hall 等不计入 GPA 的课程。</li>
+          <li><b>逐科覆写</b>：每门课可单独设置是否计入、学分、bonus、所属 track 与自定义规则。</li>
+          <li><b>迁移</b>：整套规则 JSON 导入 / 导出，方便在不同电脑间同步。</li>
+        </ul>
+
+        <h3 id="gpa-simulator">GPA 模拟器</h3>
+        <ul class="bullets">
+          <li><b>解析分类权重</b>：读取 ManageBac 右键栏的 <code>Task Category Averages</code>，兼容 <code>&lt;table&gt;</code>、flex / grid、<code>turbo-frame</code> 与内嵌 JSON；缺失时由后台单标签页补全。</li>
+          <li><b>多未考分类联动反推</b>：同时拖动多个尚未出分的分类均分，实时观察总评与等级如何变化。</li>
+          <li><b>假设新增作业沙盒</b>：在「若新增一次作业 / 考试」的假设下评估对分类均分和总评的影响。</li>
+          <li><b>单科模拟器</b>：在单科详情页，只针对该课程的分类权重做推演。</li>
+        </ul>
+      </section>
+
+      <!-- ===== Tasks ===== -->
+      <section class="doc-section" id="tasks">
+        <h2>作业与 DDL <a class="anchor" href="#tasks" aria-label="链接到作业与 DDL">#</a></h2>
+        <p>作业与 DDL（<code>#tasks</code>）把所有课程的任务汇总成一张可筛选的行动清单。</p>
+        <ul class="bullets">
+          <li><b>筛选</b>：全部待办、紧急 / 逾期、Summative、Formative、普通任务与已完成。</li>
+          <li><b>时间视图</b>：未来 14 天日期条与月历视图，快速看清每个截止日的密度。</li>
+          <li><b>手动任务</b>：支持自行添加 ManageBac 之外的任务，统一纳入 DDL 管理。</li>
+          <li><b>导出</b>：支持 <code>.ics</code> 导出，可导入系统日历或其他日历应用。</li>
+        </ul>
+      </section>
+
+      <!-- ===== Schedule ===== -->
+      <section class="doc-section" id="schedule">
+        <h2>轮转智能课表 <a class="anchor" href="#schedule" aria-label="链接到轮转智能课表">#</a></h2>
+        <p>智能课表（<code>#schedule</code>）把 ManageBac 的带日期课表整理成日常可用的时间表，也是上课提醒与提醒设置所在的位置。</p>
+        <ul class="bullets">
+          <li><b>视图</b>：今天 / 明天 / 周视图；支持单日课表与 A/B 日轮转课表。</li>
+          <li><b>导入与编辑</b>：支持 <code>.ics</code> 导入与手动编辑课程、教室、教师与作息时间。</li>
+          <li><b>手动课表优先</b>：一旦使用手动编辑的课表，后续自动同步不会覆盖它。</li>
+          <li><b>提醒入口</b>：在周课表工具条或页面底部展开区进入 <strong>🔔 提醒设置</strong>。</li>
+        </ul>
+        <div class="callout tip">
+          <span class="co-ico">TIP</span>
+          <p><strong>课表与提醒：</strong> 上课提醒需要先同步到完整课表；轮转课表模式下，请确保课表覆盖了要提醒的日期。课表时间按设备本地时区解析，电脑时区必须与学校所在地一致。</p>
+        </div>
+      </section>
+
+      <!-- ===== Inbox ===== -->
+      <section class="doc-section" id="inbox">
+        <h2>消息中心 <a class="anchor" href="#inbox" aria-label="链接到消息中心">#</a></h2>
+        <p>消息中心（<code>#messages</code>）汇总 ManageBac 学生端列表中可见的摘要，以及扩展在本地从任务变化中识别出的学习动态。</p>
+        <div class="feature-notes">
+          <div class="feature-note"><span>ManageBac 摘要</span><b>通知 · 班级消息 · 讨论 · 私信</b><p>只采集同校学生端列表页中可见的文本摘要，不自动打开单条消息页面，也不保存原始 HTML。</p></div>
+          <div class="feature-note"><span>本地识别动态</span><b>成绩 · 改期 · 提交状态 · 评语</b><p>根据同步前后的任务差异生成成绩变化、截止日期调整、提交状态变化与历史评语条目。</p></div>
+          <div class="feature-note"><span>整理工具</span><b>搜索 · 筛选 · 批量已读 · 收藏</b><p>按类型与课程筛选，批量标记已读或收藏；这些状态只保存在本机，不会回写 ManageBac。</p></div>
+          <div class="feature-note"><span>安全链接</span><b>限定同校 <code>/student/</code> 路径</b><p>仅接受学校 ManageBac 域名下的学生端链接；不保存查询 token 或任意外部目标地址。</p></div>
+        </div>
+        <div class="callout info">
+          <span class="co-ico">i</span>
+          <p>消息中心是「本地只读镜像 + 个人整理工具」：它不会代替你在 ManageBac 上回复消息，也不会修改原站的已读状态。消息摘要仅保存在本机，请不要公开导出备份。</p>
+        </div>
+      </section>
+
+      <!-- ===== Alerts ===== -->
+      <section class="doc-section" id="alerts">
+        <h2>桌面提醒与精准校时 <a class="anchor" href="#alerts" aria-label="链接到桌面提醒与精准校时">#</a></h2>
+        <p>桌面提醒由扩展后台的 Service Worker 调度。配置入口在 <strong>扩展弹窗 → 打开工作台 → 智能课表（<code>#schedule</code>）→ 🔔 提醒设置</strong>；本地服务器网页 <code>http://127.0.0.1:4321</code> 无法发送系统通知。</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>提醒类型</th><th>默认触发条件</th><th>点击通知跳转到</th></tr></thead>
+            <tbody>
+              <tr><td><b>上课提醒</b></td><td>当天上一节课结束（「刚下课」）</td><td>工作台 <code>#schedule</code> 智能课表</td></tr>
+              <tr><td><b>老师新消息</b></td><td>自动同步发现新的未读通知 / 班级动态 / 私信摘要</td><td><code>#messages/&lt;课程ID&gt;</code> 或 <code>#messages</code></td></tr>
+              <tr><td><b>成绩 / 评语更新</b></td><td>新成绩、改分、总评变化、分类出分、新评语</td><td><code>#course/&lt;课程ID&gt;</code> 科目详情</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>提醒时机与去重</h3>
+        <ul class="bullets">
+          <li><b>提醒时机</b>：可选「刚下课」或「上课前自定义提前 N 分钟」，提前分钟数支持 1–60，默认 5。</li>
+          <li><b>长课间回退</b>：当天第一节或午休等超过 30 分钟的长课间，会自动回退为提前 N 分钟提醒。</li>
+          <li><b>合并与去重</b>：同一次同步的多条成绩 / 消息合并为一条通知；同一节课不会重复提醒。</li>
+          <li><b>首次基线</b>：开启提醒后的第一次同步只建立基线，不会补弹历史变化。</li>
+        </ul>
+        <h3>精准校时</h3>
+        <p>校时用于让上课提醒与课前倒计时对齐学校时间。偏移量的定义为 <code>offsetMs = 网络准确时间 − 本机系统时间</code>，运行时用 <code>Date.now() + offsetMs</code> 得到校正时间。</p>
+        <ol class="numbered">
+          <li><b>ManageBac 学校服务器</b>：优先向已同步的学校站点发起不带 Cookie 的请求，读取 HTTP <code>Date</code> 响应头，并按该秒的中点（+500ms）估算。</li>
+          <li><b>公开授时接口</b>：学校服务器不可用时，依次尝试 timeapi.io、worldtimeapi.org 与淘宝授时接口。</li>
+          <li><b>本机时钟</b>：全部失败时继续使用本机或上次校准的时钟，并在界面显示当前来源。</li>
+        </ol>
+        <ul class="bullets">
+          <li>每次校时以请求往返的中点作为本机采样时刻，抵消一部分网络延迟。</li>
+          <li>扩展每 <strong>6 小时</strong> 自动校时一次，也可在「提醒设置」中点击 <strong>立即校时</strong>。</li>
+          <li>面板会显示授时来源、相对本机的时钟偏差、校准时间与本机时区。</li>
+        </ul>
+        <h3>运行前提</h3>
+        <ul class="bullets">
+          <li>浏览器（Chrome / Edge 等）必须保持运行；浏览器完全关闭时不会提醒。</li>
+          <li>系统与浏览器需允许通知：Windows 11 默认显示在屏幕右下角，macOS 默认在右上角；请关闭系统「勿扰 / 专注助手」或专注模式。</li>
+          <li>新消息与成绩提醒依赖自动同步，需要至少一个已登录的 ManageBac 标签页保持打开；延迟取决于同步周期（30s / 60s / 5m / 15m）。</li>
+          <li>课表按设备本地时区解析，请确保电脑时区与学校所在地一致。</li>
+        </ul>
+        <div class="callout tip">
+          <span class="co-ico">TIP</span>
+          <p><strong>通知点击行为：</strong> 上课提醒 → 工作台智能课表；成绩 / 评语更新 → 对应科目详情；新消息 → 对应课程筛选的消息中心（无法确定课程时打开全部消息）。</p>
+        </div>
+      </section>
+
+      <!-- ===== Browsers ===== -->
+      <section class="doc-section" id="browsers">
+        <h2>浏览器支持 <a class="anchor" href="#browsers" aria-label="链接到浏览器支持">#</a></h2>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>浏览器</th><th>支持情况</th><th>扩展管理页</th></tr></thead>
+            <tbody>
+              <tr><td><b>Google Chrome</b></td><td class="ok">✅ 推荐，主要验证</td><td><code>chrome://extensions</code></td></tr>
+              <tr><td><b>Microsoft Edge</b></td><td class="ok">✅ 支持（Chromium 内核）</td><td><code>edge://extensions</code></td></tr>
+              <tr><td><b>Brave</b></td><td class="ok">✅ Chromium 内核，可加载</td><td><code>brave://extensions</code></td></tr>
+              <tr><td><b>Opera</b></td><td class="ok">✅ Chromium 内核，可加载</td><td><code>opera://extensions</code></td></tr>
+              <tr><td><b>Vivaldi</b></td><td class="ok">✅ Chromium 内核，可加载</td><td><code>vivaldi://extensions</code></td></tr>
+              <tr><td><b>Firefox</b></td><td class="no">❌ 暂不支持</td><td>—</td></tr>
+              <tr><td><b>Safari</b></td><td class="no">❌ 暂不支持</td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-note">Brave、Opera、Vivaldi 未逐一完整测试；如遇站点权限或后台补全差异，优先使用 Chrome 或 Microsoft Edge。</p>
+        <p>所有受支持的浏览器都使用 Chrome 扩展的 <strong>加载已解压的扩展程序 / Load unpacked</strong> 流程。Microsoft Edge 的站点权限名称是「站点访问权限」；扩展详情中与 Chrome 的「网站访问权限」对应。Firefox 与 Safari 使用不同的扩展运行时，无法直接加载本扩展。</p>
+      </section>
+
+      <!-- ===== Privacy ===== -->
+      <section class="doc-section" id="privacy">
+        <h2>隐私与安全 <a class="anchor" href="#privacy" aria-label="链接到隐私与安全">#</a></h2>
+        <p>ManageBac+ 的设计原则是 <strong>local-first</strong>：默认不依赖任何自有服务器，也没有账号体系。扩展只向以下主机发起请求：<code>*.managebac.cn</code>、<code>*.managebac.com</code>、<code>127.0.0.1:4321</code> / <code>localhost:4321</code>，以及校时失败时的公开授时接口。</p>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>数据</th><th>存放位置</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td><b>课程、成绩、作业、课表、出勤</b></td><td><code>chrome.storage.local</code>（键 <code>mbp_db_v1</code>）</td><td>纯扩展模式唯一主存储；完整包模式额外静默镜像到本机 <code>data/db.json</code></td></tr>
+              <tr><td><b>消息摘要与历史评语</b></td><td>仅本机存储</td><td>只保存列表页文本预览，不保存原始 HTML、查询 token 或任意目标 URL</td></tr>
+              <tr><td><b>提醒设置、校时结果、已提醒记录</b></td><td>本机浏览器</td><td>只用于本地调度与展示，不上传</td></tr>
+              <tr><td><b>DOM 诊断报告</b></td><td>本机 / 手动导出</td><td>自动脱敏，只保留结构标签、类名与路由模板</td></tr>
+              <tr><td><b>校时请求</b></td><td>学校服务器或公开授时接口</td><td>不带 Cookie，只读取时间，不上传任何本地数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="bullets">
+          <li>仓库源码、示例数据、文档与测试<strong>不包含任何真实学生 ID、课程编号、教师信息、作业标题或成绩数值</strong>。</li>
+          <li>可选本地服务只监听 <code>127.0.0.1:4321</code>，不向局域网或公网暴露。</li>
+          <li>扩展仅申请运行所需权限：<code>storage</code>、<code>unlimitedStorage</code>、<code>alarms</code>、<code>notifications</code>、<code>tabs</code>，以及上面列出的站点访问权限。</li>
+          <li>消息中心不会修改 ManageBac 原站状态；已读与收藏只保存在本机。</li>
+        </ul>
+        <div class="callout warn">
+          <span class="co-ico">!</span>
+          <p><strong>请勿公开分享导出备份。</strong> JSON 备份与 <code>data/</code> 目录包含你的课程与成绩信息；迁移到新电脑时请通过私密方式传输。卸载扩展前如需保留历史，请先导出备份；若曾开启完整包自启动，请先运行 <code>npm run autostart:uninstall</code>。</p>
+        </div>
+      </section>
+
+      <!-- ===== FAQ ===== -->
+      <section class="doc-section" id="faq">
+        <h2>常见问题 <a class="anchor" href="#faq" aria-label="链接到常见问题">#</a></h2>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Microsoft Edge、Brave、Opera、Vivaldi 能安装吗？</summary>
+            <div class="faq-body">
+              <p>可以。Edge 打开 <code>edge://extensions</code>，开启开发者模式，点击「加载解压缩的扩展」并选择扩展目录即可；Edge 与 Chrome 使用同一套 Chromium 扩展运行时，站点权限在 Edge 中叫「站点访问权限」。Brave、Opera、Vivaldi 的扩展管理页分别是 <code>brave://extensions</code>、<code>opera://extensions</code>、<code>vivaldi://extensions</code>，按相同的未打包扩展流程加载。它们尚未逐一完整测试。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>为什么 Firefox、Safari 不支持？</summary>
+            <div class="faq-body">
+              <p>Firefox 与 Safari 的扩展运行时、Manifest 与后台脚本模型和 Chromium 不同，直接加载本扩展会失败，需要单独适配。当前版本只面向 Chromium 内核浏览器。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>为什么弹窗不再提示「网页未启动」？</summary>
+            <div class="faq-body">
+              <p>v0.6.1 默认是零服务器纯扩展模式，无需本地服务即可完整使用。只有检测到 <code>127.0.0.1:4321</code> 在线时，弹窗才会切换为「扩展 + 本地服务」，并在底部显示 <code>本地服务 4321 ↗</code>。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>同步不到课程，或提示刷新页面？</summary>
+            <div class="faq-body">
+              <p>请确保已在当前浏览器登录 ManageBac 学生工作区（<code>*.managebac.cn</code> 或 <code>*.managebac.com</code>），更新或重新加载扩展后刷新一次 ManageBac 标签页，再点击「同步全部课程和课表」。如果仍缺个别课程，可在工作台查看同步诊断信息。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>只读到课程，成绩一直为 0？</summary>
+            <div class="faq-body">
+              <p>先确认 ManageBac 课程页本身已经显示成绩，然后进入扩展详情，把「网站访问权限 / 站点访问权限 / Site access」设为「在所有网站上 / On all sites」（或在点击同步时允许访问 ManageBac）。扩展需要在后台打开课程页读取分类均分，该权限与 Node.js 无关。设置后，在工作台右上角点击「同步 ManageBac」重新触发完整采集。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>收不到桌面提醒怎么办？</summary>
+            <div class="faq-body">
+              <p>依次检查：</p>
+              <ul>
+                <li>确认是从扩展弹窗打开的<strong>内置工作台</strong>（不是 <code>127.0.0.1:4321</code>），并在「智能课表 → 🔔 提醒设置」中开启总开关与对应提醒类型。</li>
+                <li>浏览器保持运行，系统与浏览器通知权限允许 Chrome / Edge 发送通知，并关闭「勿扰 / 专注助手」。</li>
+                <li>上课提醒需要先同步到完整课表；轮转课表需包含对应日期。</li>
+                <li>新消息 / 成绩提醒需要至少一个已登录的 ManageBac 标签页保持打开并开启自动同步。</li>
+                <li>开启提醒后的第一次同步只建立基线，不会补弹旧变化。</li>
+              </ul>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>点击通知后会跳到哪里？</summary>
+            <div class="faq-body">
+              <p>上课提醒跳到工作台智能课表（<code>#schedule</code>）；成绩 / 评语更新跳到对应科目详情（<code>#course/&lt;课程ID&gt;</code>）；新消息跳到消息中心对应课程筛选（<code>#messages/&lt;课程ID&gt;</code>）或全部消息（<code>#messages</code>）。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>校时显示失败，或偏差仍然很大？</summary>
+            <div class="faq-body">
+              <p>扩展会先读取 ManageBac 学校服务器响应头，再尝试公开授时接口，全部失败时继续使用本机或上次校准的时钟。若显示正在使用本机时钟，请检查网络或代理是否拦住了学校站点与授时接口，然后点击「立即校时」重试；同时确认电脑系统时区与学校所在地一致。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>完整包提示端口 4321 被占用？</summary>
+            <div class="faq-body">
+              <p>关闭旧版 ManageBac+ 本地服务窗口后重试；或者直接使用零服务器纯扩展版，它不依赖本地端口。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>macOS 执行 autostart:install 后无法访问 4321？</summary>
+            <div class="faq-body">
+              <p>常见原因是项目位于 <code>~/Desktop</code>、<code>~/Documents</code> 或 <code>~/Downloads</code>，被 macOS TCC 隐私保护拦截。请把目录移到 <code>~/Projects/managebac-plus</code> 后重新执行 <code>npm run autostart:install</code>，或者直接使用纯扩展版。</p>
+            </div>
+          </details>
+          <details class="faq-item">
+            <summary>如何更新、备份或卸载？</summary>
+            <div class="faq-body">
+              <p><strong>纯扩展版：</strong> 先在工作台导出 JSON 备份；解压新版覆盖（或加载新目录），在扩展管理页点击「重新加载」，刷新 ManageBac 页面。<strong>完整包：</strong> 先关闭本地服务（若开启自启动先执行 <code>npm run autostart:uninstall</code>），覆盖时保留 <code>data/</code> 目录，重新加载 <code>extension/</code> 并重启服务。<strong>卸载：</strong> 在扩展管理页移除 ManageBac+ Collector；若曾开启自启动，先卸载自启动再删除目录。</p>
+            </div>
+          </details>
+        </div>
+      </section>
+
+      <!-- ===== Architecture ===== -->
+      <section class="doc-section" id="architecture">
+        <h2>开发与架构 <a class="anchor" href="#architecture" aria-label="链接到开发与架构">#</a></h2>
+        <p>ManageBac+ 是一个零第三方运行时依赖的 Node.js 项目：不需要 <code>npm install</code>，扩展源码通过自带的零依赖打包器生成 MV3 脚本与内置工作台。站点文档（<code>site/</code>）同样是零构建的静态 HTML / CSS / JS。</p>
+        <div class="code-wrap">
+          <pre class="code-block"><code>managebac-plus/
+├── extension/    <span class="c"># MV3 扩展（内置工作台 + 采集器）</span>
+├── shared/       <span class="c"># 共享引擎（StoreCore / grading / inbox / trends 等）</span>
+├── profiles/     <span class="c"># 课程体系：BNDS AP / A-Level / IB DP / MYP</span>
+├── web/          <span class="c"># 工作台前端源码（构建至 extension/workbench/）</span>
+├── server/       <span class="c"># 可选本地服务（127.0.0.1:4321 + SSE + db.json）</span>
+├── scripts/      <span class="c"># build / pack / start / autostart / icons</span>
+├── tests/        <span class="c"># node --test 单元、回归与端到端测试</span>
+└── site/         <span class="c"># 本介绍与文档站（纯静态）</span></code></pre>
+          <button class="code-copy" type="button" data-copy>复制</button>
+        </div>
+        <div class="table-wrap">
+          <table class="doc-table">
+            <thead><tr><th>模块</th><th>职责</th></tr></thead>
+            <tbody>
+              <tr><td><code>extension/content-src.js</code> → <code>content.js</code></td><td>在 ManageBac 学生端采集课程、任务、消息摘要与课表，并在页面内提供 <code>MB+</code> 菜单</td></tr>
+              <tr><td><code>extension/background-src.js</code> → <code>background.js</code></td><td>MV3 Service Worker：在 <code>chrome.storage.local</code> 内运行 StoreCore + API 路由、去重全量同步、后台单标签页补全、自动同步闹钟、桌面通知与校时</td></tr>
+              <tr><td><code>shared/store-core.js</code></td><td>共享数据核心，负责同步数据入库、事件 / 通知生成、GPA 汇总与备份导出</td></tr>
+              <tr><td><code>shared/grading.js</code></td><td>Profile 规则、等级判定、<code>additive</code> / <code>table</code> 加权与组合总评计算</td></tr>
+              <tr><td><code>shared/diff.js</code> / <code>inbox.js</code></td><td>比较同步前后差异并生成本地动态与消息中心条目</td></tr>
+              <tr><td><code>shared/schedule.js</code> / <code>clock.js</code> / <code>trends.js</code></td><td>轮转课表与提醒调度、精准校时、成绩趋势与历史回填</td></tr>
+              <tr><td><code>web/</code> → <code>extension/workbench/</code></td><td>内置离线工作台前端（同时由 <code>server/</code> 本地服务提供网页版）</td></tr>
+              <tr><td><code>server/index.mjs</code> / <code>store.mjs</code></td><td>可选本地 HTTP 服务：REST API、SSE 实时推送、<code>data/db.json</code> 持久化</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <h3>开发与打包命令</h3>
+        <div class="code-wrap">
+          <pre class="code-block"><code><span class="c"># 构建扩展（content.js / background.js / workbench）并运行全部测试</span>
+npm run check
+
+<span class="c"># 生成发布包 dist/managebac-plus-extension-0.6.1.zip 与 dist/managebac-plus-0.6.1.zip</span>
+npm run pack
+
+<span class="c"># 可选：启动本地 Web 工作台（127.0.0.1:4321）</span>
+npm start</code></pre>
+          <button class="code-copy" type="button" data-copy>复制</button>
+        </div>
+        <h3>双模式数据流</h3>
+        <ul class="bullets">
+          <li><b>纯扩展模式</b>：ManageBac 页面 → content script 采集 → 后台 StoreCore 写入 <code>chrome.storage.local</code> → 扩展内置工作台（<code>chrome-extension://…/workbench/index.html</code>）读取。</li>
+          <li><b>完整包模式</b>：同一份同步载荷在主存储写入后，会通过 <code>POST /api/sync</code> 静默镜像到 <code>http://127.0.0.1:4321</code>；服务写入 <code>data/db.json</code> 并通过 SSE 推送给本地网页工作台。镜像失败或超时不会影响同步成功。</li>
+          <li><b>提醒与校时</b>：完全由扩展 Service Worker 负责；<code>chrome.alarms</code> 调度自动同步、校时（每 6 小时）与下一节课提醒，<code>chrome.notifications</code> 弹出系统通知。</li>
+        </ul>
+        <h3>测试与质量</h3>
+        <p>测试位于 <code>tests/</code>，使用 Node.js 内置 <code>node --test</code> 运行，覆盖 GPA 与规则模板、消息中心、同步、通知调度与端到端场景。发布前执行 <code>npm run check</code> 即可完成构建加全量测试。</p>
+      </section>
+
+      <!-- ===== Changelog ===== -->
+      <section class="doc-section" id="changelog">
+        <h2>更新日志 <a class="anchor" href="#changelog" aria-label="链接到更新日志">#</a></h2>
+        <div class="timeline">
+          <div class="timeline-item current">
+            <div class="timeline-head"><span class="timeline-ver">v0.6.1</span><span class="timeline-tag">当前版本</span></div>
+            <div class="timeline-title">零服务器纯扩展工作台 · 多课程体系 · 提醒与校时合并</div>
+            <ul>
+              <li>内置离线工作台与默认零服务器模式：无需 Node.js 即可使用首页、趋势、GPA、作业、课表、消息中心与规则配置。</li>
+              <li>新增可编辑的 A-Level 与 IB DP Profile，保留 BNDS AP 为主力维护，并补充 CNCC 2026–2027 专属 GPA 表。</li>
+              <li>新增消息中心，汇总 ManageBac 摘要与本地识别的成绩、改期、提交状态与历史评语。</li>
+              <li>新增桌面提醒（上课 / 老师新消息 / 成绩与评语更新）与精准校时（学校服务器优先）。</li>
+              <li>新增发布打包器，产出纯扩展 ZIP 与完整包 ZIP 两个分发文件。</li>
+            </ul>
+          </div>
+          <div class="timeline-item">
+            <div class="timeline-head"><span class="timeline-ver">v0.6.0</span></div>
+            <div class="timeline-title">消息中心与 ZIP 分发</div>
+            <ul>
+              <li>引入消息中心（Inbox）数据模型与界面，统一管理通知、班级动态、私信摘要与任务变化。</li>
+              <li>建立 ZIP 分发流程，简化安装与更新。</li>
+            </ul>
+          </div>
+          <div class="timeline-item">
+            <div class="timeline-head"><span class="timeline-ver">v0.5.x</span></div>
+            <div class="timeline-title">全量同步、课表解析与界面升级</div>
+            <ul>
+              <li>同步全部已选课程与带日期课表；解析 12 小时 AM/PM 时间，清理课程 / 教室 / 教师名称并对齐 BNDS 作息表。</li>
+              <li>阻止课表抓取混入迷你日历，清理无效时段并优化最终冲刺模拟器。</li>
+              <li>升级旗舰界面，加入一体化最终 GPA 模拟器、可解释的 DDL 与轮转智能课表。</li>
+            </ul>
+          </div>
+          <div class="timeline-item">
+            <div class="timeline-head"><span class="timeline-ver">v0.4.0</span></div>
+            <div class="timeline-title">每日 GPA 趋势与 DDL 雷达</div>
+            <ul>
+              <li>新增按自然日去重的 GPA 趋势与 Major / Minor 曲线。</li>
+              <li>修复 BNDS DDL 雷达与任务解析，加入科目 benchmark 柱状图。</li>
+            </ul>
+          </div>
+          <div class="timeline-item">
+            <div class="timeline-head"><span class="timeline-ver">v0.3.0</span></div>
+            <div class="timeline-title">可视化 GPA 规则配置器与双通道采集</div>
+            <ul>
+              <li>加入可视化 GPA 规则配置器、双通道 BNDS 采集器与 SSE 实时同步。</li>
+              <li>落地官方 BNDS 无加权 4.3 制规则（.5 四舍五入）与 30s / 60s 自动同步。</li>
+            </ul>
+          </div>
+          <div class="timeline-item">
+            <div class="timeline-head"><span class="timeline-ver">v0.2.0</span></div>
+            <div class="timeline-title">ManageBac+ 起点</div>
+            <ul>
+              <li>首个 ManageBac+ 采集器扩展与本地 Web 工作台，面向 BNDS AP New UI。</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <div class="doc-help">
+        <div>
+          <h3>没找到你要的答案？</h3>
+          <p>可以在 GitHub 仓库提交 Issue，或直接阅读安装说明 PDF 与仓库 README 获取更多细节。</p>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/NikiTheBear/managebac-plus/issues" target="_blank" rel="noopener">
+          去 GitHub 提问
+          <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+        </a>
+      </div>
+    </main>
+
+    <!-- ============ Right TOC ============ -->
+    <aside class="doc-toc" aria-label="本页目录">
+      <div class="toc-label">本页目录</div>
+      <nav class="toc-nav" id="doc-toc-nav"></nav>
+      <a class="toc-top" href="#doc-top">↑ 回到顶部</a>
+    </aside>
+  </div>
+
+  <!-- ============ Footer ============ -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-about">
+          <div class="footer-brand">
+            <img src="assets/favicon.svg" alt="" />
+            <div><b>ManageBac+</b><span>BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</span></div>
+          </div>
+          <p>由 SCP7097 与 NikiTheBear 共同制作。零服务器优先的 ManageBac 增强扩展与离线工作台，为学生自己而做，把分散的信息整理成清晰的节奏。配色灵感来自十一学校校园的红砖、朱红校门与晴空。</p>
+          <div class="footer-authors" aria-label="项目作者">
+            <span class="fa-label">Built by</span>
+            <a href="https://github.com/SCP7097" target="_blank" rel="noopener">SCP7097 <small>↗</small></a>
+            <span class="fa-amp" aria-hidden="true">&amp;&amp;</span>
+            <a href="https://github.com/NikiTheBear" target="_blank" rel="noopener">NikiTheBear <small>↗</small></a>
+          </div>
+          <div class="footer-badges"><span>Chromium MV3</span><span>Zero dependencies</span><span>Local-first</span><span>MIT</span></div>
+        </div>
+        <div class="footer-col">
+          <h4>产品</h4>
+          <a href="index.html#features">核心功能</a>
+          <a href="index.html#gpa-lab">GPA 实验室</a>
+          <a href="index.html#alerts">提醒与校时</a>
+          <a href="index.html#install">下载安装</a>
+        </div>
+        <div class="footer-col">
+          <h4>文档</h4>
+          <a href="#quickstart">快速开始</a>
+          <a href="#install">安装扩展</a>
+          <a href="#gpa-rules">GPA 与课程体系</a>
+          <a href="#faq">常见问题</a>
+        </div>
+        <div class="footer-col">
+          <h4>项目</h4>
+          <a href="#architecture">开发与架构</a>
+          <a href="#changelog">更新日志</a>
+          <a href="downloads/INSTALL.pdf" target="_blank" rel="noopener">安装说明 PDF</a>
+          <a href="https://github.com/NikiTheBear/managebac-plus" target="_blank" rel="noopener">GitHub 源码 ↗</a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>ManageBac+ 是独立开源项目，与 ManageBac / Faria Education Group 及北京十一学校官方无关。ManageBac 为其各自权利人的商标。站内界面与数值均为示例数据。<br />© 2026 SCP7097 &amp;&amp; NikiTheBear · Released under the MIT License.</p>
+        <div class="footer-meta">BUILT BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</div>
+      </div>
+    </div>
+  </footer>
+
+  <button class="to-top" id="to-top" type="button" aria-label="回到顶部" title="回到顶部">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+  </button>
+
+  <!-- ============ Search modal ============ -->
+  <div class="search-modal" id="search-modal" hidden>
+    <div class="search-backdrop" data-search-close></div>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="搜索文档">
+      <div class="search-input-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+        <input id="search-input" type="text" placeholder="搜索功能、GPA 规则、安装步骤…" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+        <kbd>ESC</kbd>
+      </div>
+      <div class="search-results" id="search-results" role="listbox"></div>
+      <div class="search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+    </div>
+  </div>
+
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

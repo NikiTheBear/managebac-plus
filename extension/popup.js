@@ -1,4 +1,47 @@
 const WEB_URL = 'http://127.0.0.1:4321';
+const MANAGEBAC_ORIGINS = ['https://*.managebac.cn/*', 'https://*.managebac.com/*'];
+let activeManageBacOrigin = '';
+
+// 弹窗跟随工作台的「十一配色」主题设置（浅色 / 深色 / 跟随系统）
+function applyThemePreference(pref) {
+  const sysDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const dark = pref === 'dark' || (pref !== 'light' && sysDark);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+try {
+  chrome.storage?.local?.get?.(['mbp_db_v1'], (res) => {
+    void chrome.runtime?.lastError;
+    const saved = res?.mbp_db_v1?.settings?.theme;
+    applyThemePreference(saved === 'dark' || saved === 'system' ? saved : 'light');
+  });
+} catch { /* 保持默认浅色 */ }
+
+function requestManageBacHostAccess() {
+  const origins = activeManageBacOrigin ? [`${activeManageBacOrigin}/*`] : MANAGEBAC_ORIGINS;
+  return new Promise((resolve) => {
+    if (!chrome.permissions?.request) {
+      resolve(true);
+      return;
+    }
+    try {
+      chrome.permissions.request({ origins }, (granted) => {
+        const err = chrome.runtime?.lastError;
+        resolve(!err && Boolean(granted));
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+  try {
+    const activeUrl = new URL(tabs?.[0]?.url || '');
+    if (activeUrl.protocol === 'https:' && /(^|\.)managebac\.(?:cn|com)$/i.test(activeUrl.hostname)) {
+      activeManageBacOrigin = activeUrl.origin;
+    }
+  } catch { /* fall back to the declared hosts */ }
+});
 
 function send(msg) {
   return new Promise((resolve) => chrome.runtime.sendMessage(msg, (r) => resolve(r || { ok: false })));
@@ -40,7 +83,7 @@ function renderFooter(serverOnline) {
   link.id = 'link-local-server';
   link.href = '#';
   link.textContent = '本地服务 4321 ↗';
-  link.style.cssText = 'color:#0f766e;text-decoration:none;font-weight:600;';
+  link.className = 'foot-link';
   link.addEventListener('click', (e) => {
     e.preventDefault();
     chrome.tabs.create({ url: WEB_URL });
@@ -134,10 +177,15 @@ document.getElementById('btn-sync').addEventListener('click', async (e) => {
   btn.textContent = '同步中…';
   showMsg('正在读取全部课程和课表，可关闭弹窗。');
   try {
+    const hostAccessGranted = await requestManageBacHostAccess();
     const result = await send({ type: 'TRIGGER_SYNC' });
     await refresh();
     if (!result.ok) {
       showMsg(result.hint || '同步未完成，请刷新 ManageBac 页面后重试。');
+      return;
+    }
+    if (!hostAccessGranted) {
+      showMsg('同步完成，但未允许扩展访问全部 ManageBac 页面；后台成绩补全可能不完整。请在扩展详情 → 网站访问权限中设为“在所有网站上”。');
       return;
     }
     const warnings = result.syncReport?.warnings || [];

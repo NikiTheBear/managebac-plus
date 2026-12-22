@@ -3,7 +3,7 @@
   "name": "ManageBac+ Collector",
   "short_name": "MB+ Collector",
   "version": "0.6.1",
-  "description": "ManageBac+ 零服务器纯扩展套件：支持 AP / A-Level / IB DP，同步课程、课表、作业、成绩与站内消息摘要至内置离线工作台（chrome.storage.local），并支持可选本地服务镜像。",
+  "description": "ManageBac+ 零服务器纯扩展套件：支持 AP / A-Level / IB DP，同步课程、课表、作业、成绩与消息至内置工作台，支持上课/消息/成绩桌面提醒、精准校时与可选本地服务镜像。",
   "permissions": [
     "storage",
     "unlimitedStorage",

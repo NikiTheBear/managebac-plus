@@ -8,7 +8,7 @@ import { TRACK_LABELS, courseTrack } from '/shared/courses.js';
 import { buildInbox, schoolLink } from '/shared/inbox.js';
 import { renderInbox } from './inbox.js';
 import {
-  effectiveBandThreshold,
+  computeWeightedPoint,
   evaluatePortfolio,
   getSortedBands,
   isRulesConfigured,
@@ -20,6 +20,7 @@ import {
 } from '/shared/grading.js';
 import { buildWeekTimetable, resolveClassNow, summarizeAttendance } from '/shared/schedule.js';
 import { exportTasksToIcs } from '/shared/ical.js';
+import { buildTaskGradeHistory } from '/shared/trends.js';
 
 let appState = null;
 const IS_EXTENSION_RUNTIME = Boolean(globalThis.chrome?.runtime?.id && location.protocol === 'chrome-extension:');
@@ -34,7 +35,7 @@ const TAB_META = {
   messages: ['消息中心', '汇总学校通知、班级消息和作业反馈。已读和收藏只保存在本机。'],
   tasks: ['作业与 DDL', '点击统计卡筛选任务，按截止时间查看作业'],
   schedule: ['智能课表', '今日与明日轮换雷达、周课表视图与一键导入/排课'],
-  history: ['变动与趋势', '每日 GPA 趋势、各科彩色标尺与高信噪比成绩变动'],
+  history: ['成绩趋势', '按日追踪总 GPA 与每门学科的总评、Major、Minor 曲线'],
   'gpa-rules': ['课程体系与 GPA 规则', '选择 AP / A-Level / IB DP 课程体系，核对分界线与绩点，实时试算并支持 JSON 导入导出分享'],
 };
 
@@ -56,11 +57,14 @@ const ui = {
   calOffset: 0,
   historyMode: 'gpa',
   historyCourseId: null,
+  historyRange: 'all',
+  historyFeedOpen: false,
   scheduleWeekOffset: 0,
   ttImportOpen: false,
   ttEditOpen: false,
   schedSettingsOpen: false,
   rulesDraft: null,
+  rulesScale: '',
   ruleOverrides: {},
   rulesTargetGpa: null,
   rulesUseWeighted: true,
@@ -68,6 +72,23 @@ const ui = {
   activeTplKey: null,
   sseConnected: false,
   ssePendingUpdate: false,
+};
+
+const DEFAULT_NOTIFY_UI = {
+  enabled: true,
+  classReminder: true,
+  classMode: 'break',
+  leadMinutes: 5,
+  messageAlert: true,
+  gradeAlert: true,
+};
+
+const notifyUi = {
+  loaded: false,
+  loading: false,
+  config: null,
+  clock: null,
+  nextReminder: null,
 };
 
 const WD_NAMES = ['日', '一', '二', '三', '四', '五', '六'];
@@ -81,7 +102,7 @@ const GRADE_EVENT_TYPES = new Set([
 ]);
 
 const TPL_META = [
-  { key: 'bnds_ref_43', title: 'BNDS 官方 4.3 (无加权 · .5进位)', desc: 'A+ 95=4.3 / A 90=4.0 / A- 85=3.75 / B 80=3.5 / C 70=3.0 / D 60=2.0' },
+  { key: 'bnds_ref_43', title: 'BNDS 官方 4.3 (无加权 · .5进位)', desc: 'AP/DD: A+ 95=4.3 …；CNCC 2026–27: A* 94.5=4.3 / A 89.5=4.15 / A- 84.5=4.0 / B 69.5=3.0 / C 59.5=2.0' },
   { key: 'alevel_40', title: 'A-Level · 4.0 制', desc: 'AL / AS / IGCSE · A*–U 等级或百分比' },
   { key: 'ibdp_7', title: 'IB DP · 7 分制', desc: 'HL / SL · 1–7 分，默认排除 CAS、EE、TOK' },
   { key: 'blank_custom', title: '空白填空模板', desc: '全部留空，按学校手册逐项填写' },
@@ -91,19 +112,19 @@ const TPL_META = [
 
 /* ==================== Subject Color Identity Engine ==================== */
 const FALLBACK_PALETTES = [
-  { accent: '#6366f1', accent2: '#0ea5e9', icon: '📚' },
-  { accent: '#ec4899', accent2: '#f43f5e', icon: '✨' },
-  { accent: '#10b981', accent2: '#14b8a6', icon: '🔬' },
-  { accent: '#f59e0b', accent2: '#eab308', icon: '💡' },
-  { accent: '#8b5cf6', accent2: '#6366f1', icon: '🧭' },
-  { accent: '#06b6d4', accent2: '#3b82f6', icon: '🎯' },
-  { accent: '#f97316', accent2: '#fb7185', icon: '📝' },
-  { accent: '#22c55e', accent2: '#0ea5e9', icon: '🌟' },
+  { accent: '#3f7fd9', accent2: '#6da3f2', icon: '📚' },
+  { accent: '#c65b8a', accent2: '#e086ae', icon: '✨' },
+  { accent: '#2f8f7e', accent2: '#57a894', icon: '🔬' },
+  { accent: '#c98a2e', accent2: '#e3ab57', icon: '💡' },
+  { accent: '#7656b8', accent2: '#9a86e8', icon: '🧭' },
+  { accent: '#2c7f9c', accent2: '#4f9fc4', icon: '🎯' },
+  { accent: '#c1552f', accent2: '#e27755', icon: '📝' },
+  { accent: '#4b8a5a', accent2: '#73b286', icon: '🌟' },
 ];
 
 function hexToRgba(hex, alpha) {
   const clean = String(hex || '').replace('#', '');
-  if (clean.length !== 6) return `rgba(79, 70, 229, ${alpha})`;
+  if (clean.length !== 6) return `rgba(200, 67, 50, ${alpha})`;
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
@@ -123,16 +144,17 @@ function makeSubjectTheme(accent, accent2, icon) {
 
 function getSubjectTheme(courseName = '', track = '') {
   const s = `${courseName || ''} ${track || ''}`.toLowerCase();
-  if (/chem|化学/.test(s)) return makeSubjectTheme('#10b981', '#06b6d4', '🧪');
-  if (/phys|物理/.test(s)) return makeSubjectTheme('#6366f1', '#3b82f6', '⚡');
-  if (/\bcs\b|computer|tech|comp\s*sci|program|coding|信息|编程|计算机/.test(s)) return makeSubjectTheme('#8b5cf6', '#d946ef', '💻');
-  if (/calc|math|stat|alg|geom|微积分|数学|统计/.test(s)) return makeSubjectTheme('#0ea5e9', '#2563eb', '📐');
-  if (/eng|lit|lang|writing|composition|英语|英文|文学/.test(s)) return makeSubjectTheme('#f43f5e', '#fb7185', '📖');
-  if (/art|music|drama|visual|choir|band|theatre|theater|film|美术|艺术|音乐|戏剧|视觉/.test(s)) return makeSubjectTheme('#ec4899', '#a855f7', '🎨');
-  if (/chin|mandarin|语文|中文|汉语/.test(s)) return makeSubjectTheme('#f59e0b', '#f97316', '🏮');
-  if (/geo|hist|econ|social|psych|gov|pol|global|地理|历史|经济|政治|心理/.test(s)) return makeSubjectTheme('#14b8a6', '#0ea5e9', '🌍');
-  if (/bio|anatomy|env|生物/.test(s)) return makeSubjectTheme('#22c55e', '#10b981', '🧬');
-  if (/\bpe\b|sport|phys\s*ed|health|gym|体育/.test(s)) return makeSubjectTheme('#06b6d4', '#38bdf8', '🏃');
+  // 十一配色：红砖朱红 / 晴空蓝 / 暖金 / 青绿 / 绛紫 / 玫红，明暗两套主题通用
+  if (/chem|化学/.test(s)) return makeSubjectTheme('#2f8f7e', '#57a894', '🧪');
+  if (/phys|物理/.test(s)) return makeSubjectTheme('#2c7f9c', '#4f9fc4', '⚡');
+  if (/\bcs\b|computer|tech|comp\s*sci|program|coding|信息|编程|计算机/.test(s)) return makeSubjectTheme('#c98a2e', '#e3ab57', '💻');
+  if (/calc|math|stat|alg|geom|微积分|数学|统计/.test(s)) return makeSubjectTheme('#3f7fd9', '#6da3f2', '📐');
+  if (/eng|lit|lang|writing|composition|英语|英文|文学/.test(s)) return makeSubjectTheme('#7656b8', '#9a86e8', '📖');
+  if (/art|music|drama|visual|choir|band|theatre|theater|film|美术|艺术|音乐|戏剧|视觉/.test(s)) return makeSubjectTheme('#c65b8a', '#e086ae', '🎨');
+  if (/chin|mandarin|语文|中文|汉语/.test(s)) return makeSubjectTheme('#c84332', '#e26b59', '🏮');
+  if (/geo|hist|econ|social|psych|gov|pol|global|地理|历史|经济|政治|心理/.test(s)) return makeSubjectTheme('#4b8a5a', '#73b286', '🌍');
+  if (/bio|anatomy|env|生物/.test(s)) return makeSubjectTheme('#3f8f5a', '#67b07e', '🧬');
+  if (/\bpe\b|sport|phys\s*ed|health|gym|体育/.test(s)) return makeSubjectTheme('#4f8fe8', '#7fb3fa', '🏃');
 
   const key = String(courseName || track || 'course').trim().toLowerCase();
   let hash = 0;
@@ -296,35 +318,6 @@ function getEventDeltaPill(ev) {
   if (ev.type === 'course_overall_changed') return { text: '总评变动', cls: ev.severity === 'positive' ? 'pill-positive' : 'pill-warn' };
   if (ev.type === 'grade_changed') return { text: '成绩变动', cls: ev.severity === 'positive' ? 'pill-positive' : 'pill-warn' };
   return { text: '成绩动态', cls: 'pill-accent' };
-}
-
-function computeRulerScale(rulerItems, rules) {
-  const sortedBands = getSortedBands(rules)
-    .filter((b) => b.minPercent !== null && b.minPercent > 0)
-    .map((b) => ({
-      label: b.label,
-      minPercent: b.minPercent,
-      threshold: effectiveBandThreshold(b.minPercent, rules),
-      color: b.color || '#64748b',
-    }))
-    .filter((b) => b.threshold !== null && b.threshold > 0 && b.threshold <= 100);
-
-  const scores = rulerItems.map((x) => x.pct);
-  const minScore = scores.length > 0 ? Math.min(...scores) : 80;
-  const maxScore = scores.length > 0 ? Math.max(...scores) : 100;
-
-  let refThresholds = sortedBands.filter((b) => b.threshold >= minScore - 6 && b.threshold <= maxScore + 8);
-  if (refThresholds.length < 3) {
-    const higher = sortedBands.filter((b) => b.threshold >= minScore - 14);
-    refThresholds = (higher.length >= 2 ? higher : sortedBands).slice(0, 3);
-  } else {
-    refThresholds = refThresholds.slice(0, 3);
-  }
-
-  const lowestRef = refThresholds.length > 0 ? Math.min(...refThresholds.map((t) => t.threshold)) : minScore;
-  const xMin = Math.max(0, Math.min(80, Math.floor((Math.min(minScore, lowestRef) - 4) / 5) * 5));
-  const xMax = 100;
-  return { xMin, xMax, refThresholds };
 }
 
 const EXT_LINK_SVG = '<svg class="cmd-ext-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg>';
@@ -553,6 +546,52 @@ function downloadDeadlinesIcs() {
   downloadBlobFile(ics, 'managebac-deadlines.ics', 'text/calendar;charset=utf-8');
 }
 
+function sendExtensionMessage(message) {
+  return new Promise((resolve) => {
+    if (!IS_EXTENSION_RUNTIME) {
+      resolve({ ok: false, reason: 'not_extension_runtime' });
+      return;
+    }
+    try {
+      globalThis.chrome.runtime.sendMessage(message, (res) => {
+        const err = globalThis.chrome.runtime?.lastError;
+        if (err) resolve({ ok: false, reason: err.message || 'extension_message_failed' });
+        else resolve(res || { ok: false });
+      });
+    } catch (err) {
+      resolve({ ok: false, reason: err?.message || 'extension_message_failed' });
+    }
+  });
+}
+
+function manageBacOriginPatterns() {
+  const origin = appState?.settings?.schoolOrigin;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol === 'https:' && /(^|\.)managebac\.(?:cn|com)$/i.test(parsed.hostname)) {
+      return [`${parsed.origin}/*`];
+    }
+  } catch { /* fall through to the declared host patterns */ }
+  return ['https://*.managebac.cn/*', 'https://*.managebac.com/*'];
+}
+
+function requestManageBacHostAccess() {
+  return new Promise((resolve) => {
+    if (!IS_EXTENSION_RUNTIME || !globalThis.chrome?.permissions?.request) {
+      resolve(true);
+      return;
+    }
+    try {
+      globalThis.chrome.permissions.request({ origins: manageBacOriginPatterns() }, (granted) => {
+        const err = globalThis.chrome.runtime?.lastError;
+        resolve(!err && Boolean(granted));
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 async function api(path, options = {}) {
   if (IS_EXTENSION_RUNTIME) {
     return new Promise((resolve) => {
@@ -597,6 +636,7 @@ async function api(path, options = {}) {
 function syncRulesDraftFromState() {
   if (!appState?.settings) return;
   ui.rulesDraft = deepClone(appState.settings.gpaRules || { name: '自定义规则', bands: [], tracks: {} });
+  ui.rulesScale = '';
   ui.ruleOverrides = {};
   ui.rulesTargetGpa = toNum(appState.settings.targetGpa, 4.0);
   ui.rulesUseWeighted = appState.settings.useWeightedGpa !== false;
@@ -820,9 +860,15 @@ function renderShell() {
   const { settings, dataset, events } = appState;
   const theme = settings.theme || 'light';
   document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.palette = 'bnds';
   const isDark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   const themeBtn = document.getElementById('btn-theme');
-  if (themeBtn) themeBtn.textContent = isDark ? '☀️ 炫彩日间' : '🌙 极光深色';
+  if (themeBtn) {
+    themeBtn.textContent = isDark ? '☀️ 十一浅色' : '🌙 十一深色';
+    const themeLabel = isDark ? '切换到浅色（十一配色）' : '切换到深色（十一配色）';
+    themeBtn.title = themeLabel;
+    themeBtn.setAttribute('aria-label', themeLabel);
+  }
 
   document.querySelectorAll('.nav-btn').forEach((b) => {
     const current = b.dataset.tab === (ui.tab === 'course' ? 'gpa' : ui.tab);
@@ -979,7 +1025,11 @@ function renderHomeTab(el) {
       <div class="home-chart-empty">
         <div class="home-chart-empty-ico" aria-hidden="true">📊</div>
         <strong>暂无已出分且计入 GPA 的课程</strong>
-        <span class="muted">${rulesOk ? '同步到课程总评后，将自动绘制各科彩色 GPA 柱状统计图' : '完成 GPA 规则配置后，将自动绘制各科 GPA 柱状统计图'}</span>
+        <span class="muted">${rulesOk
+          ? (IS_EXTENSION_RUNTIME
+            ? '请确认 ManageBac 课程页已显示成绩，并在扩展详情中把网站访问权限设为“在所有网站上”，再点击右上角“同步 ManageBac”；纯扩展模式不需要 Node.js'
+            : '同步到课程总评后，将自动绘制各科彩色 GPA 柱状统计图')
+          : '完成 GPA 规则配置后，将自动绘制各科 GPA 柱状统计图'}</span>
       </div>
     `;
   } else {
@@ -1071,8 +1121,8 @@ function renderHomeTab(el) {
 
         ${avgY !== null ? `
           <g class="home-avg-line" pointer-events="none">
-            <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${W - padR + 4}" y2="${avgY.toFixed(1)}" stroke="#6366f1" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.92" />
-            <rect x="${(W - padR + 6).toFixed(1)}" y="${Math.max(4, Math.min(baseLineY - 22, avgY - 11)).toFixed(1)}" width="${Math.min(90, avgPillW).toFixed(1)}" height="22" rx="11" fill="#4f46e5" />
+            <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${W - padR + 4}" y2="${avgY.toFixed(1)}" stroke="#3f7fd9" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.92" />
+            <rect x="${(W - padR + 6).toFixed(1)}" y="${Math.max(4, Math.min(baseLineY - 22, avgY - 11)).toFixed(1)}" width="${Math.min(90, avgPillW).toFixed(1)}" height="22" rx="11" fill="#3f7fd9" />
             <text x="${(W - padR + 6 + Math.min(90, avgPillW) / 2).toFixed(1)}" y="${Math.max(19, Math.min(baseLineY - 7, avgY + 4)).toFixed(1)}" text-anchor="middle" font-size="10.2" font-weight="750" fill="#ffffff" class="tabnum">${esc(avgLabelText)}</text>
           </g>
         ` : ''}
@@ -1170,9 +1220,9 @@ function renderHomeTab(el) {
                 <svg viewBox="0 0 88 88" width="88" height="88">
                   <defs>
                     <linearGradient id="home-gauge-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stop-color="#6ee7b7" />
-                      <stop offset="50%" stop-color="#7dd3fc" />
-                      <stop offset="100%" stop-color="#f9a8d4" />
+                      <stop offset="0%" stop-color="#ffe3bd" />
+                      <stop offset="50%" stop-color="#f7c37a" />
+                      <stop offset="100%" stop-color="#f29b7a" />
                     </linearGradient>
                   </defs>
                   <circle cx="44" cy="44" r="36" fill="none" stroke="rgba(255,255,255,0.2)" stroke-width="8" />
@@ -1211,11 +1261,13 @@ function renderHomeTab(el) {
 
           <div class="home-gpa-foot">
             <span class="muted">
-              ${unscoredIncluded.length > 0
-                ? `另有 ${unscoredIncluded.length} 门暂无成绩课程，出分后将自动计入图表`
-                : '点击任意柱子直达对应课程的深度算分与期末反推'}
+              ${scoredCourses.length === 0 && IS_EXTENSION_RUNTIME
+                ? `已读取 ${unscoredIncluded.length} 门课程但还没有成绩；若 ManageBac 已出分，请点击右上角“同步 ManageBac”重新读取`
+                : (unscoredIncluded.length > 0
+                  ? `另有 ${unscoredIncluded.length} 门暂无成绩课程，出分后将自动计入图表`
+                  : '点击任意柱子直达对应课程的深度算分与期末反推')}
             </span>
-            <button type="button" class="btn btn-xs" id="home-go-history">查看每日趋势 →</button>
+            <button type="button" class="btn btn-xs" id="home-go-history">查看成绩趋势 →</button>
           </div>
         </section>
 
@@ -1640,15 +1692,16 @@ function renderGpaTab(el) {
 
   // Sprint simulator base map & projection renderer
   const baseByCourse = new Map(basePortfolio.results.map((r) => [r.course.id, r]));
-  const topBandLabel = getSortedBands(rules)[0]?.label || 'A+';
   const buildSprintProjHtml = (rowRes, bRes, projPct, gp, theme) => {
     const disabled = !(rowRes.finalWeight > 0);
-    const projBand = scoreToBand(projPct, rules);
+    const rowTrack = rowRes.track || bRes.track;
+    const topBandLabel = getSortedBands(rules, rowTrack)[0]?.label || 'A+';
+    const projBand = scoreToBand(projPct, rules, rowTrack);
     const bc = projBand?.color || theme.accent;
     const maxWith100 = disabled
       ? bRes.currentPercent
       : (Number(rowRes.preFinalContribution || 0) + 100 * (rowRes.finalWeight / 100));
-    const maxBand = scoreToBand(maxWith100, rules);
+    const maxBand = scoreToBand(maxWith100, rules, rowTrack);
     const showHint = rulesOk && !disabled && projBand?.label !== topBandLabel;
     const hintHtml = showHint
       ? `<div class="sprint-formula-hint">平时 ${Math.round(100 - rowRes.finalWeight)}% + 期末 ${rowRes.finalWeight}% · 期末满分最高 ${fmtPct(maxWith100, rules)} (${esc(maxBand?.label || '—')})</div>`
@@ -1671,9 +1724,9 @@ function renderGpaTab(el) {
           <svg class="hero-gauge-svg" viewBox="0 0 120 120" aria-hidden="true">
             <defs>
               <linearGradient id="hero-arc-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#6ee7b7" />
-                <stop offset="50%" stop-color="#7dd3fc" />
-                <stop offset="100%" stop-color="#f9a8d4" />
+                <stop offset="0%" stop-color="#ffe3bd" />
+                <stop offset="50%" stop-color="#f7c37a" />
+                <stop offset="100%" stop-color="#f29b7a" />
               </linearGradient>
             </defs>
             <circle cx="60" cy="60" r="52" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="10" />
@@ -2066,6 +2119,8 @@ function renderCoursePage(el) {
     return;
   }
   const cid = active.course.id;
+  const activeBands = getSortedBands(rules, active.track);
+  const activeTrackScale = rules?.trackScales?.[active.track] || null;
   const sim = simulations[cid] || {};
   const sliderVal = sim.finalExamPercent !== undefined && sim.finalExamPercent !== null ? sim.finalExamPercent : 92;
 
@@ -2149,6 +2204,7 @@ function renderCoursePage(el) {
               <span class="cc-icon" style="width:30px;height:30px;font-size:15px;" aria-hidden="true">${activeTheme.icon}</span>
               <h2 class="card-title">成绩与算分</h2>
               <span class="pill track-${esc(active.track)}">${esc(TRACK_LABELS[active.track] || active.track)}</span>
+              ${activeTrackScale ? `<span class="pill pill-info" title="该课程类型使用独立 GPA 换算表">${esc(activeTrackScale.name || `${TRACK_LABELS[active.track] || active.track} 专属 GPA 表`)}</span>` : ''}
               ${active.course.code ? `<span class="muted mono">${esc(active.course.code)}</span>` : ''}
               ${active.matchesOfficial === true ? '<span class="pill pill-positive">✓ 与 MB 官方总评一致</span>' : ''}
               ${active.matchesOfficial === false ? `<span class="pill pill-warn">MB 官方 ${fmtPct(active.officialPercent, rules)}（请核对权重）</span>` : ''}
@@ -2171,11 +2227,11 @@ function renderCoursePage(el) {
               </label>
             ` : ''}
             <label class="inline-field">总评
-              <select id="co-grade">${gradeOptions(rules.bands, settings.courseOverrides?.[cid]?.gradeLabel)}</select>
+              <select id="co-grade">${gradeOptions(activeBands, settings.courseOverrides?.[cid]?.gradeLabel)}</select>
             </label>
             <label class="inline-field">目标
               <select id="co-target">
-                ${(rules?.bands || []).filter((b) => b.label).map((b) => `
+                ${activeBands.filter((b) => b.label).map((b) => `
                   <option value="${esc(b.label)}" ${active.targetLabel === b.label ? 'selected' : ''}>${esc(b.label)}${b.minPercent !== null ? ` (≥${b.minPercent}%)` : ''}</option>
                 `).join('')}
               </select>
@@ -2345,7 +2401,7 @@ function renderCoursePage(el) {
                     : active.targetMatrix.map((row) => {
                       const [sCls, sTxt] = statusBadge(row.status);
                       const meterPct = Math.max(0, Math.min(100, row.requiredPercent ?? 0));
-                      const color = row.status === 'secured' ? '#10b981' : (row.status === 'achievable' ? '#0ea5e9' : (row.status === 'stretch' ? '#f59e0b' : '#f43f5e'));
+                      const color = row.status === 'secured' ? '#2c7a64' : (row.status === 'achievable' ? '#3f7fd9' : (row.status === 'stretch' ? '#c98a2e' : '#c84332'));
                       return `
                         <tr class="clickable ${row.label === active.targetLabel ? 'hl-row' : ''}" data-jump-req="${row.requiredPercent ?? ''}" title="点击将滑块定位到该分数">
                           <td><strong>${esc(row.label)}</strong></td>
@@ -2496,7 +2552,7 @@ function renderCoursePage(el) {
       rules?.precision === 3 ? 3 : 2,
       rules?.rounding || 'round',
     );
-    const band = scoreToBand(projected, rules);
+    const band = scoreToBand(projected, rules, active.track);
     const previewSims = { ...appState.simulations, [cid]: { ...(appState.simulations[cid] || {}), finalExamPercent: exam } };
     const nextPort = evaluatePortfolio(dataset.courses, settings, previewSims);
     const wDelta = rulesOk && nextPort.weightedGpa !== null && portfolio.weightedGpa !== null ? nextPort.weightedGpa - portfolio.weightedGpa : null;
@@ -2907,6 +2963,96 @@ function renderTasksTab(el) {
 }
 
 /* ==================== TAB 3: 智能课表 (#schedule) ==================== */
+async function refreshNotifyState({ rerender = false } = {}) {
+  if (!IS_EXTENSION_RUNTIME || notifyUi.loading) return;
+  notifyUi.loading = true;
+  const res = await sendExtensionMessage({ type: 'GET_NOTIFY_CONFIG' });
+  notifyUi.loading = false;
+  if (!res?.ok) return;
+  notifyUi.loaded = true;
+  notifyUi.config = { ...DEFAULT_NOTIFY_UI, ...(res.config || {}) };
+  notifyUi.clock = res.clock || null;
+  notifyUi.nextReminder = res.nextReminder || null;
+  if (rerender && ui.tab === 'schedule') renderScheduleTab(document.getElementById('view'));
+}
+
+function formatClockSyncLabel(clock) {
+  const tz = clock?.timezone ? ` · 本机时区 ${clock.timezone}` : '';
+  if (!clock?.syncedAt || !clock?.source) return `本地设备时钟（尚未联网校时）${tz}`;
+  const at = new Date(clock.syncedAt);
+  const atLabel = Number.isFinite(at.getTime())
+    ? at.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+    : '';
+  const offsetSec = (Number(clock.offsetMs) || 0) / 1000;
+  const offsetLabel = Math.abs(offsetSec) < 1
+    ? '与本机时钟一致'
+    : (offsetSec > 0 ? `本机时钟偏慢 ${offsetSec.toFixed(1)} 秒` : `本机时钟偏快 ${Math.abs(offsetSec).toFixed(1)} 秒`);
+  return `${clock.source} · ${offsetLabel}${atLabel ? ` · 校准于 ${atLabel}` : ''}${tz}`;
+}
+
+function formatNextReminderLabel(next) {
+  if (!next) return '暂无（同步课表后生效，或后续暂无课程）';
+  const at = new Date(next.reminderAt);
+  const when = Number.isFinite(at.getTime())
+    ? `${at.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })} ${at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}`
+    : (next.reminderTime || '—');
+  const kind = next.trigger === 'break' ? '刚下课提醒' : '课前提醒';
+  const room = next.room ? ` · ${next.room}` : '';
+  const start = next.start || next.reminderTime || '';
+  return `${when} ${kind}：${next.courseName || '下一节课'}${room}${start ? `（${start} 上课）` : ''}`;
+}
+
+function renderReminderSettingsCardHtml() {
+  if (!IS_EXTENSION_RUNTIME) {
+    return `
+      <div class="card" style="box-shadow:none;" id="reminder-settings-card">
+        <div class="card-head"><h3 class="card-title">🔔 桌面提醒与精准校时</h3></div>
+        <div class="muted">桌面提醒由浏览器扩展后台提供；请使用扩展内置工作台（扩展管理页加载的离线工作台）配置，本地服务器网页版无法发送系统通知。</div>
+      </div>`;
+  }
+  const c = { ...DEFAULT_NOTIFY_UI, ...(notifyUi.config || {}) };
+  const clockText = formatClockSyncLabel(notifyUi.clock);
+  const nextText = formatNextReminderLabel(notifyUi.nextReminder);
+  return `
+    <div class="card" style="box-shadow:none;" id="reminder-settings-card">
+      <div class="card-head">
+        <div>
+          <h3 class="card-title">🔔 桌面提醒与精准校时</h3>
+          <div class="muted">通过系统右下角通知提醒，点击可跳转到对应页面；浏览器完全关闭时不会提醒。</div>
+        </div>
+        <button class="btn btn-xs" id="btn-sync-clock" type="button">立即校时</button>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:12px 18px;margin-bottom:12px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="notify-enabled" ${c.enabled ? 'checked' : ''}/> <span>开启桌面提醒</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="notify-class" ${c.classReminder ? 'checked' : ''}/> <span>上课提醒</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="notify-message" ${c.messageAlert ? 'checked' : ''}/> <span>老师新消息</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input type="checkbox" id="notify-grade" ${c.gradeAlert ? 'checked' : ''}/> <span>成绩 / 评语更新</span>
+        </label>
+      </div>
+      <div class="row" style="flex-wrap:wrap;gap:10px;margin-bottom:12px;">
+        <label for="notify-class-mode" class="muted">上课提醒时机</label>
+        <select id="notify-class-mode">
+          <option value="break" ${c.classMode === 'break' ? 'selected' : ''}>刚下课（当天上一节结束时提醒）</option>
+          <option value="before" ${c.classMode === 'before' ? 'selected' : ''}>上课前自定义提前分钟数</option>
+        </select>
+        <label for="notify-lead-minutes" class="muted">提前</label>
+        <input type="number" id="notify-lead-minutes" min="1" max="60" step="1" value="${esc(c.leadMinutes)}" style="width:68px;" />
+        <span class="muted">分钟${c.classMode === 'break' ? '（当天第一节或长课间回退使用）' : ''}</span>
+      </div>
+      <div class="muted" style="line-height:1.7;font-size:12px;">
+        <div>🕒 授时：<span id="notify-clock-status">${esc(clockText)}</span></div>
+        <div>⏰ 下次提醒：<span id="notify-next-reminder">${esc(nextText)}</span></div>
+      </div>
+    </div>`;
+}
+
 function renderTtImportDrawerHtml() {
   return `
     <div class="tt-onboard-card" style="margin-bottom:14px;">
@@ -3238,6 +3384,7 @@ function renderScheduleTab(el) {
             </div>
             <button class="btn btn-xs ${ui.ttImportOpen ? 'btn-accent' : ''}" id="btn-toggle-tt-import" type="button">📥 导入 .ics 课表</button>
             <button class="btn btn-xs ${ui.ttEditOpen ? 'btn-accent' : ''}" id="btn-toggle-tt-edit" type="button">✏️ 编辑课表</button>
+            <button class="btn btn-xs" id="btn-sched-reminders" type="button">🔔 提醒设置</button>
           </div>
         </div>
 
@@ -3296,6 +3443,7 @@ function renderScheduleTab(el) {
           <svg class="non-gpa-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </summary>
         <div class="settings-details-body">
+          ${renderReminderSettingsCardHtml()}
           <div class="grid-2">
             <div class="card" style="box-shadow:none;">
               <div class="card-head"><h3 class="card-title">考勤概览</h3></div>
@@ -3441,6 +3589,47 @@ function renderScheduleTab(el) {
   el.querySelector('#sched-settings-details')?.addEventListener('toggle', (e) => {
     ui.schedSettingsOpen = Boolean(e.currentTarget.open);
   });
+  el.querySelector('#btn-sched-reminders')?.addEventListener('click', () => {
+    ui.schedSettingsOpen = true;
+    renderScheduleTab(el);
+    document.getElementById('reminder-settings-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  if (IS_EXTENSION_RUNTIME) {
+    if (!notifyUi.loaded && !notifyUi.loading) refreshNotifyState({ rerender: true });
+    const saveNotifyConfig = async (patch) => {
+      const nextConfig = { ...DEFAULT_NOTIFY_UI, ...(notifyUi.config || {}), ...patch };
+      const res = await sendExtensionMessage({ type: 'SET_NOTIFY_CONFIG', config: nextConfig });
+      if (!res?.ok) {
+        toast('保存提醒设置失败');
+        return;
+      }
+      notifyUi.config = { ...DEFAULT_NOTIFY_UI, ...(res.config || nextConfig) };
+      notifyUi.nextReminder = res.nextReminder || null;
+      toast('已保存提醒设置');
+      renderScheduleTab(el);
+      refreshNotifyState({ rerender: true });
+    };
+    el.querySelector('#notify-enabled')?.addEventListener('change', (e) => saveNotifyConfig({ enabled: e.target.checked }));
+    el.querySelector('#notify-class')?.addEventListener('change', (e) => saveNotifyConfig({ classReminder: e.target.checked }));
+    el.querySelector('#notify-message')?.addEventListener('change', (e) => saveNotifyConfig({ messageAlert: e.target.checked }));
+    el.querySelector('#notify-grade')?.addEventListener('change', (e) => saveNotifyConfig({ gradeAlert: e.target.checked }));
+    el.querySelector('#notify-class-mode')?.addEventListener('change', (e) => saveNotifyConfig({ classMode: e.target.value === 'before' ? 'before' : 'break' }));
+    el.querySelector('#notify-lead-minutes')?.addEventListener('change', (e) => {
+      const n = Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 5)));
+      saveNotifyConfig({ leadMinutes: n });
+    });
+    el.querySelector('#btn-sync-clock')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      btn.textContent = '校时中…';
+      const res = await sendExtensionMessage({ type: 'SYNC_CLOCK' });
+      btn.disabled = false;
+      btn.textContent = '立即校时';
+      if (res?.ok) toast(`校时成功：${res.clock?.source || '网络时间'}`);
+      else toast('校时失败，继续使用本机或上次校准的时钟');
+      await refreshNotifyState({ rerender: true });
+    });
+  }
   el.querySelector('#tt-week-prev')?.addEventListener('click', () => { ui.scheduleWeekOffset -= 1; renderScheduleTab(el); });
   el.querySelector('#tt-week-now')?.addEventListener('click', () => { ui.scheduleWeekOffset = 0; renderScheduleTab(el); });
   el.querySelector('#tt-week-next')?.addEventListener('click', () => { ui.scheduleWeekOffset += 1; renderScheduleTab(el); });
@@ -3572,21 +3761,339 @@ function renderScheduleTab(el) {
   });
 }
 
-/* ==================== TAB 4: 变动与趋势 (#history) ==================== */
-function renderHistoryTab(el) {
-  const { snapshots = [], events = [], dataset, settings, simulations } = appState;
-  const rules = settings.gpaRules;
-  const courses = dataset.courses || [];
-  const portfolio = evaluatePortfolio(courses, settings, simulations);
-  const rulesOk = Boolean(portfolio.rulesStatus?.configured);
-  const effectiveWeightingMode = rules?.weightingMode || (portfolio.isUnweightedMode ? 'none' : 'additive');
-  const isUnweighted = effectiveWeightingMode === 'none';
-  const todayKey = getTodayDayKey();
-
-  const includedCourses = portfolio.results.filter((r) => r.includeInGpa);
-  if (!ui.historyCourseId && courses.length > 0) {
-    ui.historyCourseId = includedCourses[0]?.course.id || courses[0].id;
+/* ==================== Trend chart primitives (#history) ==================== */
+function trendScale(values, tickCount = 4) {
+  const finite = (values || []).map(Number).filter(Number.isFinite);
+  if (finite.length === 0) return { min: 0, max: 1, ticks: [0, 0.5, 1] };
+  let min = Math.min(...finite);
+  let max = Math.max(...finite);
+  if (min === max) {
+    const pad = Math.max(0.1, Math.abs(min) * 0.04);
+    min -= pad;
+    max += pad;
   }
+  const rawStep = Math.max((max - min) / Math.max(1, tickCount - 1), 1e-6);
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const normalized = rawStep / magnitude;
+  const step = (normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10) * magnitude;
+  const niceMin = Math.floor(min / step) * step;
+  const niceMax = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = niceMin; v <= niceMax + step * 0.001; v += step) {
+    ticks.push(Number(v.toFixed(6)));
+  }
+  return { min: niceMin, max: niceMax, ticks };
+}
+
+function trendAxisLabel(value) {
+  const abs = Math.abs(value);
+  if (abs >= 10) return value.toFixed(0);
+  return value.toFixed(2);
+}
+
+function trendTickIndexes(length, maxTicks = 6) {
+  if (length <= maxTicks) return Array.from({ length }, (_, i) => i);
+  const picked = new Set();
+  for (let i = 0; i < maxTicks; i++) {
+    picked.add(Math.round((i * (length - 1)) / (maxTicks - 1)));
+  }
+  return [...picked].sort((a, b) => a - b);
+}
+
+function trendDayLabel(dayKey, includeYear = false) {
+  const d = parseDayKeyLocal(dayKey);
+  if (Number.isNaN(d.getTime())) return '';
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return includeYear ? `${String(d.getFullYear()).slice(2)}/${mm}/${dd}` : `${mm}/${dd}`;
+}
+
+function trendLineChart(series = [], { ariaLabel = '', unit = 'GPA' } = {}) {
+  const cleanSeries = (series || [])
+    .map((item) => ({
+      ...item,
+      points: (item.points || []).filter((p) => p && p.dayKey && Number.isFinite(p.value)),
+    }))
+    .filter((item) => item.points.length > 0);
+  if (cleanSeries.length === 0) return '';
+
+  const allPoints = cleanSeries.flatMap((item) => item.points);
+  const orderedDays = [...new Set(allPoints.map((p) => p.dayKey))].sort();
+  const dayMs = orderedDays.map((key) => parseDayKeyLocal(key).getTime()).filter(Number.isFinite);
+  if (dayMs.length === 0) return '';
+
+  const minMs = Math.min(...dayMs);
+  const maxMs = Math.max(...dayMs);
+  const scale = trendScale(allPoints.map((p) => p.value), 4);
+  const W = 780;
+  const H = 286;
+  const padL = 54;
+  const padR = 24;
+  const padT = 22;
+  const padB = 42;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const baseY = padT + plotH;
+  const xOf = (dayKey) => {
+    if (maxMs === minMs) return padL + plotW / 2;
+    const ms = parseDayKeyLocal(dayKey).getTime();
+    return padL + ((ms - minMs) / (maxMs - minMs)) * plotW;
+  };
+  const yOf = (value) => padT + (1 - (value - scale.min) / (scale.max - scale.min)) * plotH;
+  const toPath = (pts) => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  const toArea = (pts) => `${toPath(pts)} L${pts[pts.length - 1].x.toFixed(1)},${baseY.toFixed(1)} L${pts[0].x.toFixed(1)},${baseY.toFixed(1)} Z`;
+  const lineIndexes = trendTickIndexes(orderedDays.length, 6);
+  const includeYear = new Date(minMs).getFullYear() !== new Date(maxMs).getFullYear();
+  const primary = cleanSeries.find((item) => item.area) || cleanSeries[0];
+  const model = {
+    w: W,
+    h: H,
+    padL,
+    padR,
+    padT,
+    padB,
+    series: cleanSeries.map((item) => ({
+      label: item.label || '',
+      color: item.color || 'var(--accent)',
+      dashed: Boolean(item.dashed),
+      points: item.points
+        .slice()
+        .sort((a, b) => a.dayKey.localeCompare(b.dayKey))
+        .map((point) => ({ dayKey: point.dayKey, value: point.value })),
+    })),
+  };
+
+  return `
+    <svg class="trend-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(ariaLabel || '成绩趋势图')}" data-trend-model="${esc(JSON.stringify(model))}">
+      <defs>
+        <linearGradient id="trend-main-area" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${esc(primary.color || 'var(--accent)')}" stop-opacity="0.28" />
+          <stop offset="100%" stop-color="${esc(primary.color || 'var(--accent)')}" stop-opacity="0.015" />
+        </linearGradient>
+      </defs>
+      ${scale.ticks.map((tick) => {
+        const y = yOf(tick);
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 5" />
+          <text x="${padL - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" font-weight="610" fill="var(--muted)" class="tabnum">${esc(trendAxisLabel(tick))}</text>
+        `;
+      }).join('')}
+      <text x="${padL}" y="${padT - 8}" font-size="10" font-weight="700" fill="var(--muted)" letter-spacing="0.04em">${esc(unit)}</text>
+      ${cleanSeries.map((item) => {
+        const pts = item.points
+          .slice()
+          .sort((a, b) => a.dayKey.localeCompare(b.dayKey))
+          .map((p) => ({ ...p, x: xOf(p.dayKey), y: yOf(p.value) }));
+        const showAllDots = pts.length <= 30;
+        const dots = showAllDots ? pts : [pts[pts.length - 1]];
+        return `
+          ${item.area && pts.length >= 2 ? `<path d="${toArea(pts)}" fill="url(#trend-main-area)" />` : ''}
+          ${pts.length >= 2 ? `<path d="${toPath(pts)}" fill="none" stroke="${esc(item.color || 'var(--accent)')}" stroke-width="${item.dashed ? 2 : (item.width || 2.7)}" stroke-linejoin="round" stroke-linecap="round" ${item.dashed ? 'stroke-dasharray="6 5"' : ''} opacity="${item.opacity ?? 1}" />` : ''}
+          ${dots.map((p) => `
+            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="${showAllDots ? 3.4 : 4.2}" fill="var(--surface-solid)" stroke="${esc(item.color || 'var(--accent)')}" stroke-width="2.1" />
+          `).join('')}
+        `;
+      }).join('')}
+      ${lineIndexes.map((idx) => {
+        const dayKey = orderedDays[idx];
+        const anchor = orderedDays.length === 1 ? 'middle' : (idx === 0 ? 'start' : (idx === orderedDays.length - 1 ? 'end' : 'middle'));
+        return `<text x="${xOf(dayKey).toFixed(1)}" y="${H - 13}" text-anchor="${anchor}" font-size="10.2" fill="var(--muted)" class="tabnum">${esc(trendDayLabel(dayKey, includeYear))}</text>`;
+      }).join('')}
+      <line class="trend-crosshair" x1="0" y1="${padT}" x2="0" y2="${baseY}" visibility="hidden" />
+    </svg>
+  `;
+}
+
+function wireTrendChartHover(svg) {
+  if (!svg) return;
+  const rawModel = svg.getAttribute('data-trend-model');
+  if (!rawModel) return;
+  let model;
+  try {
+    model = JSON.parse(rawModel);
+  } catch {
+    return;
+  }
+  const wrap = svg.closest('.trend-chart-wrap');
+  if (!wrap || !Array.isArray(model.series) || model.series.length === 0) return;
+
+  const tooltip = document.createElement('div');
+  tooltip.className = 'trend-tooltip';
+  wrap.appendChild(tooltip);
+  const crosshair = svg.querySelector('.trend-crosshair');
+
+  const days = [...new Set(model.series.flatMap((item) => (item.points || []).map((point) => point.dayKey)))]
+    .filter((dayKey) => Number.isFinite(parseDayKeyLocal(dayKey).getTime()))
+    .sort();
+  if (days.length === 0) return;
+  const dayMs = new Map(days.map((dayKey) => [dayKey, parseDayKeyLocal(dayKey).getTime()]));
+  const allMs = days.map((dayKey) => dayMs.get(dayKey));
+  const minMs = Math.min(...allMs);
+  const maxMs = Math.max(...allMs);
+  const plotW = model.w - model.padL - model.padR;
+  const xOfMs = (ms) => (
+    maxMs === minMs ? model.padL + plotW / 2 : model.padL + ((ms - minMs) / (maxMs - minMs)) * plotW
+  );
+  const series = model.series.map((item) => ({
+    ...item,
+    points: (item.points || [])
+      .map((point) => ({ ...point, ms: parseDayKeyLocal(point.dayKey).getTime() }))
+      .filter((point) => Number.isFinite(point.ms))
+      .sort((a, b) => a.ms - b.ms),
+  })).filter((item) => item.points.length > 0);
+  if (series.length === 0) return;
+
+  const nearestDay = (ms) => {
+    let found = days[0];
+    let best = Infinity;
+    for (const dayKey of days) {
+      const distance = Math.abs(dayMs.get(dayKey) - ms);
+      if (distance < best) {
+        best = distance;
+        found = dayKey;
+      }
+    }
+    return found;
+  };
+  const valueAt = (item, ms) => {
+    const points = item.points;
+    if (!points.length || ms < points[0].ms || ms > points[points.length - 1].ms) return null;
+    let previous = null;
+    for (const point of points) {
+      if (point.ms === ms) return point.value;
+      if (point.ms > ms) {
+        if (!previous) return point.value;
+        const ratio = (ms - previous.ms) / (point.ms - previous.ms);
+        return previous.value + (point.value - previous.value) * ratio;
+      }
+      previous = point;
+    }
+    return points[points.length - 1].value;
+  };
+  const hide = () => {
+    tooltip.classList.remove('visible');
+    if (crosshair) crosshair.setAttribute('visibility', 'hidden');
+  };
+  const show = (event) => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const viewX = ((event.clientX - rect.left) / rect.width) * model.w;
+    if (viewX < model.padL || viewX > model.w - model.padR) {
+      hide();
+      return;
+    }
+    const ms = maxMs === minMs
+      ? minMs
+      : minMs + ((viewX - model.padL) / plotW) * (maxMs - minMs);
+    const dayKey = nearestDay(ms);
+    const nearestMs = dayMs.get(dayKey);
+    if (crosshair) {
+      const x = xOfMs(nearestMs);
+      crosshair.setAttribute('x1', x.toFixed(1));
+      crosshair.setAttribute('x2', x.toFixed(1));
+      crosshair.setAttribute('visibility', 'visible');
+    }
+
+    tooltip.replaceChildren();
+    const dateEl = document.createElement('div');
+    dateEl.className = 'trend-tooltip-date';
+    dateEl.textContent = fmtDaySlash(dayKey);
+    tooltip.appendChild(dateEl);
+    for (const item of series) {
+      const value = valueAt(item, nearestMs);
+      const row = document.createElement('div');
+      row.className = 'trend-tooltip-row';
+      const dot = document.createElement('i');
+      dot.className = 'trend-tooltip-dot';
+      dot.style.background = item.color || 'var(--accent)';
+      const label = document.createElement('span');
+      label.textContent = item.label || 'GPA';
+      const valueEl = document.createElement('strong');
+      valueEl.textContent = value === null ? '—' : fmtGpa(value, appState?.settings?.gpaRules);
+      row.append(dot, label, valueEl);
+      tooltip.appendChild(row);
+    }
+    tooltip.classList.add('visible');
+
+    const wrapRect = wrap.getBoundingClientRect();
+    const tooltipWidth = tooltip.offsetWidth;
+    const tooltipHeight = tooltip.offsetHeight;
+    let left = event.clientX - wrapRect.left + 14;
+    let top = event.clientY - wrapRect.top - 12;
+    if (left + tooltipWidth > wrap.clientWidth - 8) left = event.clientX - wrapRect.left - tooltipWidth - 14;
+    left = Math.max(8, left);
+    top = Math.max(8, Math.min(wrap.clientHeight - tooltipHeight - 8, top));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+  };
+
+  svg.addEventListener('pointermove', show);
+  svg.addEventListener('pointerleave', hide);
+}
+
+function trendSparkline(points = [], color = 'var(--accent)') {
+  const data = (points || []).filter((p) => p && p.dayKey && Number.isFinite(p.value));
+  if (data.length === 0) return '<span class="trend-spark-empty" aria-hidden="true">—</span>';
+  const W = 112;
+  const H = 34;
+  const padX = 4;
+  const padY = 4;
+  const ms = data.map((p) => parseDayKeyLocal(p.dayKey).getTime()).filter(Number.isFinite);
+  const minMs = Math.min(...ms);
+  const maxMs = Math.max(...ms);
+  const scale = trendScale(data.map((p) => p.value), 3);
+  const xOf = (p) => (
+    maxMs === minMs ? padX + (W - padX * 2) / 2 : padX + ((parseDayKeyLocal(p.dayKey).getTime() - minMs) / (maxMs - minMs)) * (W - padX * 2)
+  );
+  const yOf = (v) => padY + (1 - (v - scale.min) / (scale.max - scale.min)) * (H - padY * 2);
+  const pts = data.slice().sort((a, b) => a.dayKey.localeCompare(b.dayKey)).map((p) => ({ ...p, x: xOf(p), y: yOf(p.value) }));
+  const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+  return `
+    <svg class="trend-spark-svg" viewBox="0 0 ${W} ${H}" aria-hidden="true" focusable="false">
+      ${pts.length >= 2 ? `<path d="${line}" fill="none" stroke="${esc(color)}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />` : ''}
+      <circle cx="${pts[pts.length - 1].x.toFixed(1)}" cy="${pts[pts.length - 1].y.toFixed(1)}" r="2.6" fill="${esc(color)}" />
+    </svg>
+  `;
+}
+
+/* ==================== TAB 4: 成绩趋势 (#history) ==================== */
+function renderHistoryTab(el) {
+  const { snapshots = [], events = [], dataset, settings } = appState;
+  const rules = settings?.gpaRules || {};
+  const courses = dataset?.courses || [];
+
+  if (courses.length === 0) {
+    el.innerHTML = `
+      <div class="trend-empty-page">
+        <div class="trend-empty-ico" aria-hidden="true">📈</div>
+        <h2>同步课程后，开始记录成绩趋势</h2>
+        <p class="muted">课程总评、Major / Minor 分类均分和每日 GPA 快照会自动连成曲线。数据仅保存在本机。</p>
+        <div class="row" style="justify-content:center;">
+          <button class="btn btn-primary" id="hist-empty-home" type="button">返回首页</button>
+          <button class="btn" id="hist-empty-rules" type="button">配置 GPA 规则</button>
+        </div>
+      </div>
+    `;
+    el.querySelector('#hist-empty-home')?.addEventListener('click', () => goTab('home'));
+    el.querySelector('#hist-empty-rules')?.addEventListener('click', () => goTab('gpa-rules'));
+    return;
+  }
+
+  const portfolio = evaluatePortfolio(courses, settings, {});
+  const rulesOk = Boolean(portfolio.rulesStatus?.configured);
+  const allResults = portfolio.results || [];
+  const includedResults = allResults.filter((r) => r.includeInGpa);
+  const coursePool = includedResults.length > 0 ? includedResults : allResults;
+
+  if (!ui.historyCourseId || !coursePool.some((r) => r.course.id === ui.historyCourseId)) {
+    ui.historyCourseId = coursePool[0]?.course.id || courses[0]?.id || null;
+  }
+
+  const primaryWeighted = !portfolio.isUnweightedMode && settings.useWeightedGpa !== false;
+  const primaryKey = primaryWeighted ? 'weightedGpa' : 'unweightedGpa';
+  const altKey = primaryWeighted ? 'unweightedGpa' : 'weightedGpa';
+  const modeLabel = portfolio.isUnweightedMode ? '无加权' : (primaryWeighted ? '加权' : '未加权');
+  const todayKey = getTodayDayKey();
 
   const dailyMap = new Map();
   for (const s of snapshots) {
@@ -3602,303 +4109,430 @@ function renderHistoryTab(el) {
   }
   const dailySnapshots = Array.from(dailyMap.values()).sort((a, b) => a._dayKey.localeCompare(b._dayKey));
 
-  let trendHtml = '';
-  if (ui.historyMode === 'gpa') {
-    const valid = dailySnapshots.filter((s) => s.weightedGpa !== null || s.unweightedGpa !== null);
-    if (valid.length <= 1) {
-      const snap = valid[0] || null;
-      const benchDate = snap?._dayKey || todayKey;
-      const benchGpa = rulesOk && portfolio.primaryGpa !== null
-        ? fmtGpa(portfolio.primaryGpa, rules)
-        : (snap ? fmtGpa(isUnweighted ? (snap.unweightedGpa ?? snap.weightedGpa) : (snap.weightedGpa ?? snap.unweightedGpa), rules) : '—');
-      trendHtml = `
-        <div class="benchmark-card">
-          <div class="benchmark-copy">
-            <div class="benchmark-title">
-              <span>✨ 今日基准已建立</span>
-              <span class="pill pill-accent">${isUnweighted ? '无加权' : (effectiveWeightingMode === 'table' ? '独立加权表' : '累加加权')}</span>
-            </div>
-            <div class="muted">后续每天首次同步或成绩变动后，将自动按日累积快照并绘制趋势曲线。</div>
-          </div>
-          <div class="benchmark-stats">
-            <div class="benchmark-stat">
-              <div class="benchmark-stat-l">基准日期</div>
-              <div class="benchmark-stat-v" style="font-size:17px;">${esc(fmtDaySlash(benchDate))}</div>
-            </div>
-            <div class="benchmark-stat">
-              <div class="benchmark-stat-l">当前 GPA</div>
-              <div class="benchmark-stat-v" style="color:var(--accent-ink);">${esc(benchGpa)}</div>
-            </div>
-            <div class="benchmark-stat">
-              <div class="benchmark-stat-l">计入课程</div>
-              <div class="benchmark-stat-v">${includedCourses.length}<span class="muted" style="font-size:12px;font-weight:500;"> 门</span></div>
-            </div>
-          </div>
-        </div>
-      `;
-    } else {
-      const W = 760, H = 228, padL = 50, padR = 26, padT = 18, padB = 32;
-      const xOf = (i) => padL + (i / (valid.length - 1)) * (W - padL - padR);
-      const toPath = (pts) => pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-      const toArea = (pts) => `${toPath(pts)} L${pts[pts.length - 1].x.toFixed(1)},${H - padB} L${pts[0].x.toFixed(1)},${H - padB} Z`;
-      const labelIndices = valid.length <= 7
-        ? valid.map((_, i) => i)
-        : [0, Math.floor((valid.length - 1) / 2), valid.length - 1];
+  if (!['30', '90', 'all'].includes(ui.historyRange)) ui.historyRange = 'all';
+  const rangeDays = ui.historyRange === 'all' ? null : Number(ui.historyRange);
+  const latestDayMs = dailySnapshots.length
+    ? parseDayKeyLocal(dailySnapshots[dailySnapshots.length - 1]._dayKey).getTime()
+    : NaN;
+  const taskHistory = buildTaskGradeHistory(portfolio.results, dataset.tasks || [], settings);
+  const taskPointsForCourse = (courseId) => (taskHistory[courseId]?.points || [])
+    .filter((point) => point.dayKey <= todayKey);
+  const allTaskPoints = (portfolio.results || [])
+    .flatMap((result) => taskPointsForCourse(result.course.id));
+  const latestTaskMs = allTaskPoints.length
+    ? Math.max(...allTaskPoints.map((point) => parseDayKeyLocal(point.dayKey).getTime()))
+    : NaN;
+  const latestDataMs = Math.max(
+    Number.isFinite(latestDayMs) ? latestDayMs : 0,
+    Number.isFinite(latestTaskMs) ? latestTaskMs : 0,
+  );
+  const cutoffMs = rangeDays && latestDataMs > 0
+    ? latestDataMs - (rangeDays - 1) * 86400000
+    : null;
+  const isInRange = (dayKey) => cutoffMs === null || parseDayKeyLocal(dayKey).getTime() >= cutoffMs;
+  const rangeSnapshots = dailySnapshots.filter((snap) => isInRange(snap._dayKey));
+  const hasTaskHistory = allTaskPoints.length > 0;
 
-      if (isUnweighted) {
-        const pts = valid
-          .map((s, i) => {
-            const v = toNum(s.unweightedGpa ?? s.weightedGpa, null);
-            return v !== null ? { i, v, dayKey: s._dayKey } : null;
-          })
-          .filter(Boolean);
-        const vals = pts.map((p) => p.v);
-        const minV = Math.max(0, Math.floor((Math.min(...vals) - 0.1) * 10) / 10);
-        const maxV = Math.ceil((Math.max(...vals) + 0.1) * 10) / 10;
-        const span = Math.max(0.1, maxV - minV);
-        const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
-        const plotted = pts.map((p) => ({ ...p, x: xOf(p.i), y: yOf(p.v) }));
+  const gpaFromPercent = (pct, result, metricKey) => {
+    const value = toNum(pct, null);
+    if (!rulesOk || value === null) return null;
+    const band = scoreToBand(value, rules, result.track);
+    if (!band || band.label === '—') return null;
+    if (metricKey === 'weightedGpa') {
+      return computeWeightedPoint(band, result.track, rules, result.bonus);
+    }
+    return toNum(band.unweightedGpa ?? band.gpa, null);
+  };
 
-        trendHtml = `
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="每日 GPA 趋势图">
-            <defs>
-              <linearGradient id="gpa-area-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.3" />
-                <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.02" />
-              </linearGradient>
-              <linearGradient id="gpa-line-grad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stop-color="#4f46e5" />
-                <stop offset="100%" stop-color="#0ea5e9" />
-              </linearGradient>
-            </defs>
-            ${[minV, (minV + maxV) / 2, maxV].map((v) => `
-              <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
-              <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(2)}</text>
-            `).join('')}
-            ${plotted.length >= 2 ? `<path d="${toArea(plotted)}" fill="url(#gpa-area-grad)" />` : ''}
-            ${plotted.length >= 2 ? `<path d="${toPath(plotted)}" fill="none" stroke="url(#gpa-line-grad)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />` : ''}
-            ${plotted.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4.5" fill="var(--surface-solid)" stroke="var(--accent)" stroke-width="2.4"><title>${esc(fmtDaySlash(p.dayKey))} · GPA ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
-            ${labelIndices.map((idx) => {
-              const anchor = idx === 0 ? 'start' : (idx === valid.length - 1 ? 'end' : 'middle');
-              return `<text x="${xOf(idx)}" y="${H - 8}" text-anchor="${anchor}" font-size="10.5" fill="var(--muted)">${esc(fmtDayShort(valid[idx]._dayKey))}</text>`;
-            }).join('')}
-          </svg>
-        `;
-      } else {
-        const allVals = valid.flatMap((s) => [s.weightedGpa, s.unweightedGpa].filter((v) => v !== null && v !== undefined));
-        const minV = Math.max(0, Math.floor((Math.min(...allVals) - 0.1) * 10) / 10);
-        const maxV = Math.ceil((Math.max(...allVals) + 0.1) * 10) / 10;
-        const span = Math.max(0.1, maxV - minV);
-        const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
-        const lineFor = (key) => valid
-          .map((s, i) => (s[key] !== null && s[key] !== undefined ? { x: xOf(i), y: yOf(s[key]), v: s[key], dayKey: s._dayKey } : null))
-          .filter(Boolean);
-        const wPts = lineFor('weightedGpa');
-        const uwPts = lineFor('unweightedGpa');
+  const currentPercentOf = (result) => (
+    toNum(result.currentPercent, toNum(result.officialPercent, null))
+  );
 
-        trendHtml = `
-          <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="每日 GPA 趋势图">
-            <defs>
-              <linearGradient id="gpa-area-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#4f46e5" stop-opacity="0.28" />
-                <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.02" />
-              </linearGradient>
-              <linearGradient id="gpa-line-grad" x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stop-color="#4f46e5" />
-                <stop offset="100%" stop-color="#0ea5e9" />
-              </linearGradient>
-            </defs>
-            ${[minV, (minV + maxV) / 2, maxV].map((v) => `
-              <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
-              <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(2)}</text>
-            `).join('')}
-            ${wPts.length >= 2 ? `<path d="${toArea(wPts)}" fill="url(#gpa-area-grad)" />` : ''}
-            ${uwPts.length >= 2 ? `<path d="${toPath(uwPts)}" fill="none" stroke="var(--preap)" stroke-width="2" stroke-dasharray="5 4" stroke-linejoin="round" />` : ''}
-            ${wPts.length >= 2 ? `<path d="${toPath(wPts)}" fill="none" stroke="url(#gpa-line-grad)" stroke-width="3" stroke-linejoin="round" />` : ''}
-            ${uwPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--surface-solid)" stroke="var(--preap)" stroke-width="2"><title>未加权 ${esc(fmtDaySlash(p.dayKey))}: ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
-            ${wPts.map((p) => `<circle cx="${p.x}" cy="${p.y}" r="4.5" fill="var(--surface-solid)" stroke="var(--accent)" stroke-width="2.4"><title>加权 ${esc(fmtDaySlash(p.dayKey))}: ${fmtGpa(p.v, rules)}</title></circle>`).join('')}
-            ${labelIndices.map((idx) => {
-              const anchor = idx === 0 ? 'start' : (idx === valid.length - 1 ? 'end' : 'middle');
-              return `<text x="${xOf(idx)}" y="${H - 8}" text-anchor="${anchor}" font-size="10.5" fill="var(--muted)">${esc(fmtDayShort(valid[idx]._dayKey))}</text>`;
-            }).join('')}
-          </svg>
-          <div class="row" style="margin-top:8px;font-size:11.5px;color:var(--muted);">
-            <span><i style="display:inline-block;width:12px;height:3px;background:var(--accent);vertical-align:middle;margin-right:5px;"></i>加权 GPA</span>
-            <span><i style="display:inline-block;width:12px;height:2px;border-top:2px dashed var(--preap);vertical-align:middle;margin-right:5px;"></i>未加权 GPA</span>
-          </div>
-        `;
+  const estimateGroupGpa = (snap, result, group, metricKey) => {
+    const cid = result.course.id;
+    const groupPct = toNum(result.categoryGroups?.[group]?.percent, null);
+    const currentPct = currentPercentOf(result);
+    const snapPct = toNum(snap.coursePercents?.[cid], null);
+    if (groupPct === null || currentPct === null || snapPct === null) return null;
+    const estimatePct = Math.max(0, Math.min(100, snapPct + groupPct - currentPct));
+    return gpaFromPercent(estimatePct, result, metricKey);
+  };
+
+  const seriesCache = new Map();
+  const buildCourseSeries = (result) => {
+    const cid = result.course.id;
+    if (seriesCache.has(cid)) return seriesCache.get(cid);
+    const theme = getSubjectTheme(result.course.name, result.track);
+    const overallPoints = [];
+    const majorPoints = [];
+    const minorPoints = [];
+    let derived = false;
+    let usedTaskHistory = false;
+
+    const snapshotByDay = new Map(rangeSnapshots.map((snap) => [snap._dayKey, snap]));
+    const taskPoints = taskPointsForCourse(cid).filter((point) => isInRange(point.dayKey));
+    const taskByDay = new Map(taskPoints.map((point) => [point.dayKey, point]));
+    const dayKeys = Array.from(new Set([...snapshotByDay.keys(), ...taskByDay.keys()])).sort();
+
+    for (const dayKey of dayKeys) {
+      const snap = snapshotByDay.get(dayKey);
+      const taskPoint = taskByDay.get(dayKey);
+
+      let overallValue = null;
+      if (snap) {
+        const stored = snap.courseGpas?.[cid];
+        if (stored) overallValue = toNum(stored[primaryKey], null);
+        if (overallValue === null && stored) overallValue = toNum(stored[altKey], null);
+        if (overallValue === null) {
+          const snapPct = toNum(snap.coursePercents?.[cid], null);
+          if (snapPct !== null) {
+            overallValue = gpaFromPercent(snapPct, result, primaryKey);
+            if (overallValue !== null) derived = true;
+          }
+        }
+      }
+      if (overallValue === null && taskPoint) {
+        overallValue = toNum(taskPoint[primaryKey], null);
+        if (overallValue === null) overallValue = toNum(taskPoint[altKey], null);
+        if (overallValue !== null) {
+          derived = true;
+          usedTaskHistory = true;
+        }
+      }
+      if (overallValue !== null) {
+        overallPoints.push({ dayKey, value: overallValue });
+      }
+
+      for (const group of ['major', 'minor']) {
+        let value = null;
+        const storedGroup = snap?.courseGroups?.[cid]?.[group];
+        if (storedGroup) {
+          value = toNum(storedGroup[primaryKey], null);
+          if (value === null) value = toNum(storedGroup[altKey], null);
+        }
+        if (value === null && taskPoint && taskPoint[group]) {
+          const taskGroup = taskPoint[group];
+          value = toNum(taskGroup[primaryKey], null);
+          if (value === null) value = toNum(taskGroup[altKey], null);
+          if (value !== null) {
+            derived = true;
+            usedTaskHistory = true;
+          }
+        }
+        if (value === null && snap) {
+          const estimated = estimateGroupGpa(snap, result, group, primaryKey);
+          if (estimated !== null) {
+            value = estimated;
+            derived = true;
+          }
+        }
+        if (value === null) continue;
+        if (group === 'major') majorPoints.push({ dayKey, value });
+        else minorPoints.push({ dayKey, value });
       }
     }
-  } else {
-    const cid = ui.historyCourseId;
-    const courseRes = portfolio.results.find((r) => r.course.id === cid);
-    const cTheme = getSubjectTheme(courseRes?.course.name || '', courseRes?.track || '');
-    const pts = dailySnapshots
-      .map((s) => ({ dayKey: s._dayKey, v: toNum(s.coursePercents?.[cid], null) }))
-      .filter((p) => p.v !== null);
-    if (pts.length <= 1) {
-      const curPct = pts[0]?.v ?? toNum(courseRes?.course.overallPercent, courseRes?.currentPercent);
-      const curBand = courseRes?.currentBand || scoreToBand(curPct, rules);
-      trendHtml = `
-        <div class="benchmark-card" style="${subjectStyleVars(cTheme)}">
-          <div class="benchmark-copy">
-            <div class="benchmark-title">
-              <span>${cTheme.icon} ${esc(courseRes?.course.name || '单科')} · 今日基准已建立</span>
-            </div>
-            <div class="muted">跨多日同步后将自动绘制本课程每日总评变化曲线。</div>
-          </div>
-          <div class="benchmark-stats">
-            <div class="benchmark-stat">
-              <div class="benchmark-stat-l">基准日期</div>
-              <div class="benchmark-stat-v" style="font-size:17px;">${esc(fmtDaySlash(pts[0]?.dayKey || todayKey))}</div>
-            </div>
-            <div class="benchmark-stat">
-              <div class="benchmark-stat-l">当前总评</div>
-              <div class="benchmark-stat-v" style="color:${cTheme.accent};">${fmtPct(curPct, rules)}</div>
-            </div>
-            <div class="benchmark-stat">
-              <div class="benchmark-stat-l">当前等级</div>
-              <div class="benchmark-stat-v">${esc(curBand?.label || '—')}</div>
-            </div>
-          </div>
-        </div>
-      `;
-    } else {
-      const W = 760, H = 228, padL = 50, padR = 26, padT = 18, padB = 32;
-      const vals = pts.map((p) => p.v);
-      const minV = Math.max(0, Math.floor((Math.min(...vals) - 2) / 2) * 2);
-      const maxV = Math.min(100, Math.ceil((Math.max(...vals) + 2) / 2) * 2);
-      const span = Math.max(2, maxV - minV);
-      const xOf = (i) => padL + (i / (pts.length - 1)) * (W - padL - padR);
-      const yOf = (v) => padT + (1 - (v - minV) / span) * (H - padT - padB);
-      const dPath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(p.v).toFixed(1)}`).join(' ');
-      const dArea = `${dPath} L${xOf(pts.length - 1).toFixed(1)},${H - padB} L${xOf(0).toFixed(1)},${H - padB} Z`;
-      const labelIndices = pts.length <= 7
-        ? pts.map((_, i) => i)
-        : [0, Math.floor((pts.length - 1) / 2), pts.length - 1];
-      trendHtml = `
-        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;" role="img" aria-label="单科总评趋势图">
-          <defs>
-            <linearGradient id="course-area-grad" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color="${esc(cTheme.accent)}" stop-opacity="0.3" />
-              <stop offset="100%" stop-color="${esc(cTheme.accent2)}" stop-opacity="0.02" />
-            </linearGradient>
-          </defs>
-          ${[minV, (minV + maxV) / 2, maxV].map((v) => `
-            <line x1="${padL}" y1="${yOf(v)}" x2="${W - padR}" y2="${yOf(v)}" stroke="var(--border)" stroke-dasharray="3 3" />
-            <text x="6" y="${yOf(v) + 4}" font-size="11" fill="var(--muted)">${v.toFixed(0)}%</text>
-          `).join('')}
-          <path d="${dArea}" fill="url(#course-area-grad)" />
-          <path d="${dPath}" fill="none" stroke="${esc(cTheme.accent)}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" />
-          ${pts.map((p, i) => `<circle cx="${xOf(i)}" cy="${yOf(p.v)}" r="4.5" fill="var(--surface-solid)" stroke="${esc(cTheme.accent)}" stroke-width="2.4"><title>${esc(fmtDaySlash(p.dayKey))}: ${fmtPct(p.v, rules)}</title></circle>`).join('')}
-          ${labelIndices.map((idx) => {
-            const anchor = idx === 0 ? 'start' : (idx === pts.length - 1 ? 'end' : 'middle');
-            return `<text x="${xOf(idx)}" y="${H - 8}" text-anchor="${anchor}" font-size="10.5" fill="var(--muted)">${esc(fmtDayShort(pts[idx].dayKey))}</text>`;
-          }).join('')}
-        </svg>
-      `;
+
+    const info = {
+      result,
+      theme,
+      overallPoints,
+      majorPoints,
+      minorPoints,
+      derived,
+      usedTaskHistory,
+      currentGpa: coursePointOf(result, portfolio, settings),
+      currentPct: currentPercentOf(result),
+      band: result.currentBand,
+    };
+    seriesCache.set(cid, info);
+    return info;
+  };
+
+  const currentGpa = (() => {
+    const last = rangeSnapshots[rangeSnapshots.length - 1];
+    const snapshotValue = last ? toNum(last[primaryKey], toNum(last[altKey], null)) : null;
+    if (snapshotValue !== null) return snapshotValue;
+    return rulesOk ? portfolio.primaryGpa : null;
+  })();
+  const gpaCourseResults = includedResults.length > 0 ? includedResults : allResults;
+  const latestTaskPointAt = (points, dayKey) => {
+    let found = null;
+    for (const point of points) {
+      if (point.dayKey <= dayKey) found = point;
+      else break;
+    }
+    return found;
+  };
+  const totalValueAtTaskDate = (dayKey, metricKey) => {
+    let credits = 0;
+    let sum = 0;
+    for (const result of gpaCourseResults) {
+      const points = taskPointsForCourse(result.course.id);
+      let value = null;
+      if (points.length > 0) {
+        const point = latestTaskPointAt(points, dayKey);
+        if (!point) continue;
+        value = toNum(point[metricKey], null);
+        if (value === null) {
+          value = toNum(point[metricKey === 'weightedGpa' ? 'unweightedGpa' : 'weightedGpa'], null);
+        }
+      } else {
+        value = metricKey === 'weightedGpa'
+          ? (result.weightedPoint ?? result.unweightedPoint)
+          : result.unweightedPoint;
+      }
+      if (value === null || value === undefined) continue;
+      const credit = toNum(result.credits, 1) || 1;
+      credits += credit;
+      sum += value * credit;
+    }
+    if (credits <= 0) return null;
+    return roundWithMode(
+      sum / credits,
+      rules?.gpaPrecision === 2 ? 2 : 3,
+      rules?.rounding === 'truncate' ? 'truncate' : 'round',
+    );
+  };
+
+  const totalPrimaryByDay = new Map();
+  const totalAltByDay = new Map();
+  let totalEstimated = false;
+  for (const snap of rangeSnapshots) {
+    const primaryValue = toNum(snap[primaryKey], toNum(snap[altKey], null));
+    if (primaryValue !== null) totalPrimaryByDay.set(snap._dayKey, primaryValue);
+    if (!portfolio.isUnweightedMode) {
+      const altValue = toNum(snap[altKey], null);
+      if (altValue !== null) totalAltByDay.set(snap._dayKey, altValue);
     }
   }
 
-  // Horizontal benchmark bars with Subject Color Identity gradients
-  const rulerItems = includedCourses
-    .map((r) => {
-      const pct = toNum(r.course.overallPercent, r.currentPercent);
-      if (pct === null) return null;
-      return {
-        id: r.course.id,
-        name: r.course.name,
-        shortName: shortCourseName(r.course.name, 20),
-        track: r.track,
-        pct,
-        band: scoreToBand(pct, rules),
-        theme: getSubjectTheme(r.course.name, r.track),
-      };
+  const taskDateKeys = new Set();
+  for (const result of gpaCourseResults) {
+    for (const point of taskPointsForCourse(result.course.id)) {
+      if (isInRange(point.dayKey)) taskDateKeys.add(point.dayKey);
+    }
+  }
+  for (const dayKey of Array.from(taskDateKeys).sort()) {
+    if (!totalPrimaryByDay.has(dayKey)) {
+      const value = totalValueAtTaskDate(dayKey, primaryKey);
+      if (value !== null) {
+        totalPrimaryByDay.set(dayKey, value);
+        totalEstimated = true;
+      }
+    }
+    if (!portfolio.isUnweightedMode && !totalAltByDay.has(dayKey)) {
+      const value = totalValueAtTaskDate(dayKey, altKey);
+      if (value !== null) totalAltByDay.set(dayKey, value);
+    }
+  }
+
+  const totalPrimaryPoints = Array.from(totalPrimaryByDay.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dayKey, value]) => ({ dayKey, value }));
+  const totalAltPoints = Array.from(totalAltByDay.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([dayKey, value]) => ({ dayKey, value }));
+  const rangeChange = totalPrimaryPoints.length >= 2
+    ? totalPrimaryPoints[totalPrimaryPoints.length - 1].value - totalPrimaryPoints[0].value
+    : null;
+  const rangeChangeText = rangeChange === null ? '—' : fmtDeltaGpa(rangeChange, rules);
+  const rangeTone = rangeChange === null ? '' : (rangeChange > 0 ? 'up' : (rangeChange < 0 ? 'down' : 'flat'));
+  const rangeArrow = rangeChange === null ? '' : (rangeChange > 0 ? '↗ ' : (rangeChange < 0 ? '↘ ' : '→ '));
+
+  const majorCourseCount = coursePool.filter((r) => (r.categories || []).some((c) => c.group === 'major')).length;
+  const minorCourseCount = coursePool.filter((r) => (r.categories || []).some((c) => c.group === 'minor')).length;
+  const lastDay = rangeSnapshots[rangeSnapshots.length - 1]?._dayKey || '';
+  const firstTrendDay = totalPrimaryPoints[0]?.dayKey || '';
+  const lastTrendDay = totalPrimaryPoints[totalPrimaryPoints.length - 1]?.dayKey || '';
+  const rangeLabel = ui.historyRange === '30' ? '近 30 天' : (ui.historyRange === '90' ? '近 90 天' : '全部记录');
+  const primaryValueByDay = new Map(totalPrimaryPoints.map((p) => [p.dayKey, p.value]));
+  const hasAltLine = totalAltPoints.length > 0 && totalAltPoints.some((p) => {
+    const primaryValue = primaryValueByDay.get(p.dayKey);
+    return primaryValue === undefined || Math.abs(primaryValue - p.value) > 1e-6;
+  });
+
+  const totalSeries = [];
+  if (totalPrimaryPoints.length > 0) {
+    totalSeries.push({
+      label: primaryWeighted ? '加权 GPA' : '未加权 GPA',
+      color: 'var(--accent)',
+      area: true,
+      width: 2.9,
+      points: totalPrimaryPoints,
+    });
+  }
+  if (hasAltLine) {
+    totalSeries.push({
+      label: primaryWeighted ? '未加权 GPA' : '加权 GPA',
+      color: 'var(--preap)',
+      dashed: true,
+      width: 2.1,
+      points: totalAltPoints,
+    });
+  }
+
+  const selectedCourse = coursePool.find((r) => r.course.id === ui.historyCourseId) || coursePool[0] || null;
+  const selectedData = selectedCourse ? buildCourseSeries(selectedCourse) : null;
+
+  let chartTitle = '总 GPA 轨迹';
+  let chartSub = `按日快照${totalEstimated ? ' + 任务回填' : ''} · 当前主显 ${modeLabel}`;
+  let chartSeries = totalSeries;
+  let chartNote = totalEstimated ? '历史区间按已出分任务日期回填，未登分任务不计入；快照日优先使用官方快照。' : '';
+  let chartEmpty = '';
+
+  if (ui.historyMode === 'course' && selectedCourse && selectedData) {
+    const majorCount = selectedData.result.categoryGroups?.major?.count || 0;
+    const minorCount = selectedData.result.categoryGroups?.minor?.count || 0;
+    const bandLabel = selectedData.band?.label && selectedData.band.label !== '—'
+      ? selectedData.band.label
+      : (selectedData.result.officialLetter || '');
+    chartTitle = `${selectedData.theme.icon} ${shortCourseName(selectedData.result.course.name, 34)}`;
+    chartSub = [
+      TRACK_LABELS[selectedData.result.track] || selectedData.result.track,
+      bandLabel ? `当前等级 ${bandLabel}` : '',
+      `Major ${majorCount} 类`,
+      `Minor ${minorCount} 类`,
+    ].filter(Boolean).join(' · ');
+
+    chartSeries = [
+      {
+        label: '总评',
+        color: selectedData.theme.accent,
+        area: true,
+        width: 2.9,
+        points: selectedData.overallPoints,
+      },
+      {
+        label: 'Major',
+        color: '#c98a2e',
+        width: 2.2,
+        points: selectedData.majorPoints,
+      },
+      {
+        label: 'Minor',
+        color: '#9b8b82',
+        width: 2,
+        dashed: true,
+        points: selectedData.minorPoints,
+      },
+    ].filter((item) => item.points.length > 0);
+
+    if (majorCount === 0 && minorCount === 0) {
+      chartNote = '本课程的分类名中未识别到 Major / Minor 标签，当前仅显示总评曲线。';
+    } else if (selectedData.derived || selectedData.usedTaskHistory) {
+      chartNote = '历史区间按已出分任务与分类结构回填，未登分任务不计入；快照日优先使用官方快照。';
+    }
+    if (chartSeries.length === 0) {
+      chartEmpty = rulesOk
+        ? '这门学科还没有可用的历史数据。'
+        : '补全 GPA 规则后，才能把课程总评与分类均分换算成 GPA 曲线。';
+    }
+  } else if (totalSeries.length === 0) {
+    chartEmpty = rulesOk
+      ? (dailySnapshots.length === 0 && !hasTaskHistory ? '还没有日级快照。同步一次 ManageBac 后会自动记录今日基准。' : '当前时间范围内没有可用的总 GPA 数据。')
+      : 'GPA 规则尚未配置，暂时无法计算总 GPA 与 Major / Minor 曲线。';
+  }
+
+  const hasOlderData = ui.historyRange !== 'all' && (
+    dailySnapshots.some((snap) => !isInRange(snap._dayKey))
+    || Object.values(taskHistory).some((entry) => (entry.points || []).some((point) => (
+      point.dayKey <= todayKey && !isInRange(point.dayKey)
+    )))
+  );
+  const hasLineData = chartSeries.some((item) => item.points.length >= 2);
+  if (chartSeries.length > 0 && !hasLineData && !chartEmpty) {
+    chartEmpty = hasOlderData
+      ? '当前范围只有 1 个数据点，更早历史在「全部」范围中。'
+      : '当前只有 1 个数据点，趋势曲线还在积累。';
+  }
+  const chartHtml = chartSeries.length > 0 && hasLineData
+    ? trendLineChart(chartSeries, {
+      ariaLabel: ui.historyMode === 'course' ? `${selectedCourse?.course.name || '学科'} GPA 趋势图` : '总 GPA 趋势图',
+      unit: 'GPA',
     })
-    .filter(Boolean)
-    .sort((a, b) => b.pct - a.pct);
-
-  let rulerHtml = '<div class="changes-empty">暂无包含总评百分比的计入 GPA 课程。</div>';
-  if (rulerItems.length > 0) {
-    const { xMin, xMax, refThresholds } = computeRulerScale(rulerItems, rules);
-    const W = 840;
-    const padL = 204;
-    const padR = 118;
-    const padT = 36;
-    const padB = 28;
-    const rowH = 40;
-    const barH = 20;
-    const chartW = W - padL - padR;
-    const H = padT + rulerItems.length * rowH + padB;
-    const xPos = (val) => {
-      const clamped = Math.max(xMin, Math.min(xMax, val));
-      return padL + ((clamped - xMin) / Math.max(1, xMax - xMin)) * chartW;
-    };
-
-    let lastLabelX = -100;
-    const visibleRefs = refThresholds
-      .slice()
-      .sort((a, b) => a.threshold - b.threshold)
-      .map((t) => {
-        const x = xPos(t.threshold);
-        const showLabel = x - lastLabelX >= 68;
-        if (showLabel) lastLabelX = x;
-        return { ...t, x, showLabel };
-      });
-
-    rulerHtml = `
-      <div class="ruler-wrap">
-        <svg class="ruler-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="各科总评横向对比标尺图">
-          <defs>
-            ${rulerItems.map((item, idx) => `
-              <linearGradient id="hbar-grad-${idx}" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="${esc(item.theme.accent)}" />
-                <stop offset="100%" stop-color="${esc(item.theme.accent2)}" />
-              </linearGradient>
-            `).join('')}
-          </defs>
-          <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${H - padB}" stroke="var(--border-strong)" stroke-width="1" />
-          <line x1="${padL + chartW}" y1="${padT}" x2="${padL + chartW}" y2="${H - padB}" stroke="var(--border)" stroke-width="1" />
-          <text x="${padL}" y="${H - 8}" text-anchor="start" font-size="10.5" fill="var(--muted)">${xMin}%</text>
-          <text x="${padL + chartW}" y="${H - 8}" text-anchor="end" font-size="10.5" fill="var(--muted)">100%</text>
-
-          ${rulerItems.map((item, idx) => {
-            const ry = padT + idx * rowH;
-            const by = ry + (rowH - barH) / 2;
-            const bw = Math.max(8, xPos(item.pct) - padL);
-            const badgeText = item.band?.label || '—';
-            return `
-              <a href="${esc(courseHref(item.id))}" data-route class="ruler-bar-row" aria-label="${esc(item.name)} 科目详情">
-                <title>${esc(item.name)}：${fmtPct(item.pct, rules)} (${esc(badgeText)}) · 点击打开反推工作台</title>
-                <rect class="ruler-row-bg" x="4" y="${ry + 2}" width="${W - 8}" height="${rowH - 4}" rx="9" fill="transparent" />
-                <text x="${padL - 12}" y="${by + barH / 2 + 4.5}" text-anchor="end" font-size="12" font-weight="660" fill="var(--ink)">${esc(item.theme.icon)} ${esc(item.shortName)}</text>
-                <rect x="${padL}" y="${by}" width="${chartW}" height="${barH}" rx="10" fill="var(--surface-subtle)" />
-                <rect x="${padL}" y="${by}" width="${bw.toFixed(1)}" height="${barH}" rx="10" fill="url(#hbar-grad-${idx})" />
-                <text x="${padL + chartW + 12}" y="${by + barH / 2 + 4.5}" text-anchor="start" font-size="12" font-weight="780" fill="var(--ink)" style="font-variant-numeric:tabular-nums;">${fmtPct(item.pct, rules)}</text>
-                <rect x="${padL + chartW + 72}" y="${by}" width="38" height="${barH}" rx="10" fill="${esc(item.theme.accent)}" fill-opacity="0.16" />
-                <text x="${padL + chartW + 91}" y="${by + barH / 2 + 4}" text-anchor="middle" font-size="10.5" font-weight="760" fill="${esc(item.theme.accent)}">${esc(badgeText)}</text>
-              </a>
-            `;
-          }).join('')}
-
-          ${visibleRefs.map((ref) => `
-            <g pointer-events="none">
-              <line x1="${ref.x.toFixed(1)}" y1="${padT - 6}" x2="${ref.x.toFixed(1)}" y2="${H - padB}" stroke="${esc(ref.color)}" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.76" />
-              ${ref.showLabel ? `
-                <rect x="${(ref.x - 32).toFixed(1)}" y="4" width="64" height="20" rx="10" fill="var(--surface-solid)" stroke="${esc(ref.color)}" stroke-opacity="0.5" />
-                <text x="${ref.x.toFixed(1)}" y="17.5" text-anchor="middle" font-size="10" font-weight="720" fill="${esc(ref.color)}">${esc(ref.label)} ${ref.threshold}%</text>
-              ` : ''}
-            </g>
-          `).join('')}
-        </svg>
+    : `
+      <div class="trend-chart-empty">
+        <div class="trend-empty-ico" aria-hidden="true">📈</div>
+        <strong>${esc(chartEmpty || '暂时没有可绘制的趋势数据')}</strong>
+        <span class="muted">${chartSeries.length > 0 ? '下一次出分或同步后会自动连成曲线' : (ui.historyMode === 'course' ? '切回总 GPA 可以查看整体变化' : '每次出分或总评变化后都会记录一条日级快照')}</span>
+        <div class="row" style="justify-content:center;">
+          ${rulesOk
+            ? '<button class="btn btn-xs" id="hist-refresh" type="button">刷新数据</button>'
+            : '<button class="btn btn-xs btn-primary" id="hist-go-rules" type="button">去配置 GPA 规则</button>'}
+        </div>
       </div>
     `;
-  }
+
+  const legendHtml = chartSeries.length > 0
+    ? chartSeries.map((item) => {
+      if (!item.points.length) return '';
+      const latestPoint = item.points[item.points.length - 1];
+      return `
+        <span class="trend-legend-item">
+          <i class="trend-legend-line ${item.dashed ? 'dashed' : ''}" style="background:${esc(item.color)}"></i>
+          <span>${esc(item.label)}</span>
+          <strong class="tabnum">${esc(fmtGpa(latestPoint.value, rules))}</strong>
+        </span>
+      `;
+    }).join('')
+    : '';
+
+  const courseRows = coursePool
+    .slice()
+    .sort((a, b) => {
+      const av = toNum(coursePointOf(a, portfolio, settings), -999);
+      const bv = toNum(coursePointOf(b, portfolio, settings), -999);
+      if (bv !== av) return bv - av;
+      return String(a.course.name || '').localeCompare(String(b.course.name || ''));
+    });
+
+  const railRows = courseRows.map((r) => {
+    const data = buildCourseSeries(r);
+    const active = r.course.id === ui.historyCourseId;
+    const currentValue = data.currentGpa ?? (data.overallPoints[data.overallPoints.length - 1]?.value ?? null);
+    const first = data.overallPoints[0]?.value;
+    const last = data.overallPoints[data.overallPoints.length - 1]?.value;
+    const delta = data.overallPoints.length >= 2 && first !== undefined && last !== undefined ? last - first : null;
+    const deltaText = delta === null ? '' : fmtDeltaGpa(delta, rules);
+    const tone = delta === null ? '' : (delta > 0 ? 'up' : (delta < 0 ? 'down' : 'flat'));
+    const bandLabel = data.band?.label && data.band.label !== '—' ? data.band.label : '';
+    const bandColor = data.band?.color || data.theme.accent;
+    const groupBits = [];
+    const majorCount = data.result.categoryGroups?.major?.count || 0;
+    const minorCount = data.result.categoryGroups?.minor?.count || 0;
+    if (majorCount > 0) groupBits.push(`Major ${majorCount} 类`);
+    if (minorCount > 0) groupBits.push(`Minor ${minorCount} 类`);
+    const subBits = [];
+    if (bandLabel) subBits.push(`<span class="trend-band" style="color:${esc(bandColor)};">${esc(bandLabel)}</span>`);
+    if (deltaText) subBits.push(`<span class="trend-delta ${tone}">${esc(deltaText)}</span>`);
+    if (subBits.length === 0) subBits.push('<span class="muted">待累积</span>');
+    const tipParts = [
+      r.course.name,
+      currentValue !== null ? `${fmtGpa(currentValue, rules)} GPA` : '',
+      data.currentPct !== null ? fmtPct(data.currentPct, rules) : '',
+      ...groupBits,
+    ].filter(Boolean);
+
+    return `
+      <button type="button" class="trend-course-row ${active ? 'active' : ''}" data-hist-course="${esc(r.course.id)}" style="${subjectStyleVars(data.theme)}" aria-pressed="${active ? 'true' : 'false'}" title="${esc(tipParts.join(' · '))}">
+        <span class="trend-course-top">
+          <span class="trend-course-name">
+            <span class="trend-course-ico" aria-hidden="true">${data.theme.icon}</span>
+            <span class="trend-course-label">${esc(shortCourseName(r.course.name, 25))}</span>
+          </span>
+          <span class="trend-course-val tabnum">${currentValue !== null ? esc(fmtGpa(currentValue, rules)) : '—'}</span>
+        </span>
+        <span class="trend-course-bottom">
+          <span class="trend-course-spark">${trendSparkline(data.overallPoints, data.theme.accent)}</span>
+          <span class="trend-course-meta">${subBits.join('')}</span>
+        </span>
+      </button>
+    `;
+  }).join('');
 
   const gradeEvents = events
     .filter(isHighSignalGradeEvent)
     .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
-
   const eventsByDay = new Map();
   for (const ev of gradeEvents) {
     const dk = toLocalDayKey(ev.createdAt) || todayKey;
@@ -3908,81 +4542,150 @@ function renderHistoryTab(el) {
   const eventDayGroups = Array.from(eventsByDay.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   const hasUnreadGrade = gradeEvents.some((e) => !e.read);
 
-  el.innerHTML = `
-    <div class="stack rules-page">
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">${ui.historyMode === 'gpa' ? '每日 GPA 趋势' : '每日单科总评趋势'}</h2>
-            <div class="muted">按本地日历每日保留最新存档 · 当前共 ${dailySnapshots.length} 个日级快照</div>
-          </div>
-          <div class="row">
-            ${ui.historyMode === 'course' && courses.length > 0 ? `
-              <select id="hist-course-sel" aria-label="选择课程">
-                ${courses.map((c) => `<option value="${esc(c.id)}" ${ui.historyCourseId === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-              </select>
-            ` : ''}
-            <div class="seg">
-              <button data-hm="gpa" class="${ui.historyMode === 'gpa' ? 'active' : ''}" type="button">总 GPA 趋势</button>
-              <button data-hm="course" class="${ui.historyMode === 'course' ? 'active' : ''}" type="button">单科总评趋势</button>
+  const feedHtml = gradeEvents.length === 0 ? '' : `
+    <details class="trend-feed card" ${ui.historyFeedOpen ? 'open' : ''}>
+      <summary class="trend-feed-summary">
+        <span class="trend-feed-summary-main">
+          <span class="trend-feed-title">成绩与总评变动记录</span>
+          <span class="muted">已过滤作业创建与 DDL 变更，仅保留出分、改分、总评变化与教师评语</span>
+        </span>
+        <span class="trend-feed-summary-side">
+          <span class="pill">${gradeEvents.length} 条</span>
+          ${hasUnreadGrade ? '<span class="pill pill-accent">NEW</span>' : ''}
+        </span>
+      </summary>
+      <div class="trend-feed-body">
+        ${hasUnreadGrade ? '<div class="row" style="justify-content:flex-end;margin-bottom:10px;"><button class="btn btn-xs" id="btn-read-all" type="button">全部标记已读</button></div>' : ''}
+        ${eventDayGroups.map(([dk, items]) => `
+          <div class="changes-day-group">
+            <div class="changes-day-head">
+              <span>${esc(fmtDaySlash(dk))}</span>
+              ${dk === todayKey ? '<span class="pill pill-accent">今天</span>' : ''}
+              <span class="muted" style="margin-left:auto;font-weight:560;">${items.length} 条变动</span>
             </div>
-          </div>
-        </div>
-        ${trendHtml}
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">各科总评彩色对比标尺图</h2>
-            <div class="muted">按科目专属渐变呈现 · 虚线按当前评分规则动态绘制等级门槛 · 点击直达反推工作台</div>
-          </div>
-          ${rulesOk ? `<span class="pill pill-accent">${esc(rules?.name || '当前规则')}</span>` : ''}
-        </div>
-        ${rulerHtml}
-      </div>
-
-      <div class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">成绩与总评变动记录</h2>
-            <div class="muted">已过滤日常作业创建与 DDL 变更，仅保留出分、改分、总评变动与教师评语</div>
-          </div>
-          ${hasUnreadGrade ? '<button class="btn btn-xs" id="btn-read-all" type="button">全部标记已读</button>' : ''}
-        </div>
-        ${eventDayGroups.length === 0
-          ? '<div class="changes-empty">暂无成绩或总评变动记录 — 后续出分、总评变化或教师评语将按天汇总在此</div>'
-          : eventDayGroups.map(([dk, items]) => `
-            <div class="changes-day-group">
-              <div class="changes-day-head">
-                <span>${esc(fmtDaySlash(dk))}</span>
-                ${dk === todayKey ? '<span class="pill pill-accent">今天</span>' : ''}
-                <span class="muted" style="margin-left:auto;font-weight:560;">${items.length} 条变动</span>
-              </div>
-              ${items.map((ev) => {
-                const delta = getEventDeltaPill(ev);
-                const tStr = ev.createdAt
-                  ? new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
-                  : '';
-                return `
-                  <div class="change-row">
-                    <div class="change-main">
-                      <div class="change-title">${esc(ev.title)}</div>
-                      <div class="change-sub">
-                        <span class="pill ${delta.cls}">${esc(delta.text)}</span>
-                        ${ev.detail ? `<span>${esc(ev.detail)}</span>` : ''}
-                      </div>
-                    </div>
-                    <div class="row" style="flex-shrink:0;">
-                      ${tStr ? `<span class="muted tabnum">${esc(tStr)}</span>` : ''}
-                      ${!ev.read ? '<span class="pill pill-accent">NEW</span>' : ''}
+            ${items.map((ev) => {
+              const delta = getEventDeltaPill(ev);
+              const tStr = ev.createdAt
+                ? new Date(ev.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+                : '';
+              return `
+                <div class="change-row">
+                  <div class="change-main">
+                    <div class="change-title">${esc(ev.title)}</div>
+                    <div class="change-sub">
+                      <span class="pill ${delta.cls}">${esc(delta.text)}</span>
+                      ${ev.detail ? `<span>${esc(ev.detail)}</span>` : ''}
                     </div>
                   </div>
-                `;
-              }).join('')}
-            </div>
-          `).join('')}
+                  <div class="row" style="flex-shrink:0;">
+                    ${tStr ? `<span class="muted tabnum">${esc(tStr)}</span>` : ''}
+                    ${!ev.read ? '<span class="pill pill-accent">NEW</span>' : ''}
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `).join('')}
       </div>
+    </details>
+  `;
+
+  el.innerHTML = `
+    <div class="stack trend-page">
+      <section class="trend-overview">
+        <div class="trend-overview-head">
+          <div class="trend-overview-copy">
+            <div class="trend-eyebrow-row">
+              <span class="trend-eyebrow">GRADE TIMELINE</span>
+              ${dataset.source === 'sample' ? '<span class="pill pill-warn">样例预览</span>' : ''}
+              ${hasTaskHistory ? '<span class="pill pill-info" title="历史首尾点按已出分作业日期回填，未登分任务不计入，快照日优先使用官方快照。">任务回填</span>' : ''}
+              ${!rulesOk ? '<span class="pill pill-warn">GPA 规则待补全</span>' : ''}
+            </div>
+            <h2 class="trend-title">总 GPA 与学科曲线</h2>
+            <p class="muted">按日保留成绩快照，必要时用已出分任务的日期补全历史，追踪总 GPA、单科总评与 ManageBac 分类标签对应的 Major / Minor 曲线。</p>
+          </div>
+          <div class="trend-overview-controls">
+            <div class="seg" role="group" aria-label="趋势视角">
+              <button type="button" data-hm="gpa" class="${ui.historyMode === 'gpa' ? 'active' : ''}" aria-pressed="${ui.historyMode === 'gpa'}">总 GPA</button>
+              <button type="button" data-hm="course" class="${ui.historyMode === 'course' ? 'active' : ''}" aria-pressed="${ui.historyMode === 'course'}">单科曲线</button>
+            </div>
+            <div class="seg" role="group" aria-label="时间范围">
+              ${[['30', '30 天'], ['90', '90 天'], ['all', '全部']].map(([value, label]) => `
+                <button type="button" data-hr="${value}" class="${ui.historyRange === value ? 'active' : ''}" aria-pressed="${ui.historyRange === value}">${label}</button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="trend-kpi-grid">
+          <div class="trend-kpi">
+            <span class="trend-kpi-label">当前总 GPA</span>
+            <span class="trend-kpi-value tabnum">${currentGpa !== null ? esc(fmtGpa(currentGpa, rules)) : '—'}</span>
+            <span class="trend-kpi-sub">${esc(dataset.semester || '当前学期')} · ${esc(modeLabel)}</span>
+          </div>
+          <div class="trend-kpi">
+            <span class="trend-kpi-label">区间变化</span>
+            <span class="trend-kpi-value trend-delta ${rangeTone} tabnum">${rangeChange === null ? '—' : esc(`${rangeArrow}${rangeChangeText}`)}</span>
+            <span class="trend-kpi-sub">${esc(rangeLabel)} · ${totalPrimaryPoints.length >= 2 ? (totalEstimated ? '含任务回填' : '快照区间') : '等待更多数据'}</span>
+          </div>
+          <div class="trend-kpi">
+            <span class="trend-kpi-label">趋势覆盖</span>
+            <span class="trend-kpi-value tabnum">${totalPrimaryPoints.length}<small>天</small></span>
+            <span class="trend-kpi-sub">${firstTrendDay ? `${esc(fmtDaySlash(firstTrendDay))} → ${esc(fmtDaySlash(lastTrendDay))}` : '尚无趋势数据'}</span>
+          </div>
+          <div class="trend-kpi">
+            <span class="trend-kpi-label">Major / Minor</span>
+            <span class="trend-kpi-value tabnum">${majorCourseCount + minorCourseCount > 0 ? `${majorCourseCount} / ${minorCourseCount}<small>门</small>` : '<span style="font-size:15px;font-weight:750;">未识别</span>'}</span>
+            <span class="trend-kpi-sub">${majorCourseCount + minorCourseCount > 0 ? '含对应分类标签（可重叠）' : '未识别到 Major / Minor 标签'}</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="trend-layout">
+        <section class="trend-chart-card card">
+          <div class="trend-chart-head">
+            <div class="trend-chart-title-wrap">
+              <div class="trend-chart-title-row">
+                <h3 class="card-title">${esc(chartTitle)}</h3>
+                <span class="pill pill-accent">${esc(modeLabel)}</span>
+              </div>
+              <div class="muted">${esc(chartSub)}</div>
+            </div>
+            <div class="trend-chart-actions">
+              ${ui.historyMode === 'course' ? `
+                <label class="trend-select-label" for="hist-course-sel">切换学科</label>
+                <select id="hist-course-sel" aria-label="选择学科">
+                  ${courseRows.map((r) => `<option value="${esc(r.course.id)}" ${ui.historyCourseId === r.course.id ? 'selected' : ''}>${esc(r.course.name)}</option>`).join('')}
+                </select>
+              ` : ''}
+            </div>
+          </div>
+          <div class="trend-chart-wrap">${chartHtml}</div>
+          ${chartSeries.length > 0 ? `
+            <div class="trend-chart-foot">
+              <div class="trend-legend">${legendHtml}</div>
+              <div class="trend-foot-note">
+                ${chartNote ? `${esc(chartNote)} ` : ''}
+                ${lastDay ? `最新快照 ${esc(fmtDaySlash(lastDay))}` : '等待首次同步'}
+              </div>
+            </div>
+          ` : ''}
+        </section>
+
+        <aside class="trend-rail card">
+          <div class="trend-rail-head">
+            <div>
+              <h3 class="card-title">学科曲线</h3>
+              <div class="muted">点击任意学科查看 Major / Minor 分解</div>
+            </div>
+            <span class="pill">${courseRows.length} 门</span>
+          </div>
+          <div class="trend-course-list">${railRows}</div>
+          <div class="trend-rail-foot">实线为总评 GPA，虚线为分类曲线；总评 / Major / Minor 均使用同一计算口径。</div>
+        </aside>
+      </div>
+
+      ${feedHtml}
     </div>
   `;
 
@@ -3990,13 +4693,31 @@ function renderHistoryTab(el) {
     ui.historyMode = b.dataset.hm;
     renderHistoryTab(el);
   }));
+  el.querySelectorAll('[data-hr]').forEach((b) => b.addEventListener('click', () => {
+    ui.historyRange = b.dataset.hr;
+    renderHistoryTab(el);
+  }));
   el.querySelector('#hist-course-sel')?.addEventListener('change', (e) => {
     ui.historyCourseId = e.target.value;
     renderHistoryTab(el);
   });
+  el.querySelectorAll('[data-hist-course]').forEach((b) => b.addEventListener('click', () => {
+    ui.historyMode = 'course';
+    ui.historyCourseId = b.dataset.histCourse;
+    renderHistoryTab(el);
+  }));
   el.querySelector('#btn-read-all')?.addEventListener('click', async () => {
-    await updateInbox(gradeEvents.filter(item => !item.read).map(item => item.id), { read: true });
+    await updateInbox(gradeEvents.filter((item) => !item.read).map((item) => item.id), { read: true });
   });
+  el.querySelector('#hist-refresh')?.addEventListener('click', async () => {
+    await loadState({ silent: true });
+    toast('已刷新趋势数据');
+  });
+  el.querySelector('#hist-go-rules')?.addEventListener('click', () => goTab('gpa-rules'));
+  el.querySelector('.trend-feed')?.addEventListener('toggle', (e) => {
+    ui.historyFeedOpen = e.currentTarget.open;
+  });
+  el.querySelectorAll('.trend-chart-svg').forEach((svg) => wireTrendChartHover(svg));
 }
 
 /* ==================== TAB 5: GPA 规则配置 (#gpa-rules) ==================== */
@@ -4084,7 +4805,7 @@ function renderGpaRulesTab(el) {
   const isNone = draft.weightingMode === 'none';
   const isTable = draft.weightingMode === 'table';
 
-  const bandRows = Array.isArray(draft.bands) ? draft.bands : [];
+  const baseBands = Array.isArray(draft.bands) ? draft.bands : [];
   const trackMap = draft.tracks || {};
   const trackKeys = [...new Set([...Object.keys(trackMap),
     ...courses.map(c => courseTrack(c, settings.profileId)),
@@ -4092,6 +4813,19 @@ function renderGpaRulesTab(el) {
     .filter(k => /^[a-zA-Z0-9_-]+$/.test(k));
   const trackLabel = key => trackMap[key]?.label || TRACK_LABELS[key] || key;
   const profile = appState.profiles.find(p => p.id === settings.profileId);
+  const trackScales = draft.trackScales && typeof draft.trackScales === 'object' ? draft.trackScales : {};
+  const scaleKeys = Object.keys(trackScales).filter(k => trackScales[k] && Array.isArray(trackScales[k].bands));
+  if (ui.rulesScale && !scaleKeys.includes(ui.rulesScale)) ui.rulesScale = '';
+  const activeScaleKey = ui.rulesScale || '';
+  const activeScale = activeScaleKey ? trackScales[activeScaleKey] : null;
+  const bandRows = activeScale ? activeScale.bands : baseBands;
+  const weightTrackKeys = activeScaleKey
+    ? [activeScaleKey]
+    : trackKeys.filter((k) => !(trackScales[k] && Array.isArray(trackScales[k].bands)));
+  const bandsForTrack = (trackKey) => {
+    const scale = trackScales[trackKey];
+    return scale && Array.isArray(scale.bands) ? scale.bands : baseBands;
+  };
 
   el.innerHTML = `
     <div class="stack">
@@ -4182,7 +4916,7 @@ function renderGpaRulesTab(el) {
         ${isTable ? '<p class="muted">未填写加权绩点的等级，按未加权绩点计算。</p>' : ''}
         <div class="track-rule-grid">
               ${trackKeys.map((tk) => {
-                const tr = trackMap[tk] || { label: TRACK_LABELS[tk], bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#64748b' };
+                const tr = trackMap[tk] || { label: TRACK_LABELS[tk], bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#7c6a62' };
                 return `
                   <div class="track-rule-card">
                     <div class="row-between">
@@ -4209,8 +4943,15 @@ function renderGpaRulesTab(el) {
             <h2 class="card-title">3. 等级边界表（空白输入保持留空，不会误填为 0）</h2>
             <div class="muted">可自由增删行，支持 A+ 到 F 或任意自定义等级。保存时自动按最低 % 从高到低排序。</div>
           </div>
-          <button class="btn btn-xs btn-primary" id="btn-add-band" type="button">+ 新增等级行</button>
+          <div class="row">
+            ${scaleKeys.length > 0 ? `<div class="seg" role="tablist">
+              <button type="button" data-scale-tab="" class="${!activeScaleKey ? 'active' : ''}">通用等级表</button>
+              ${scaleKeys.map((k) => `<button type="button" data-scale-tab="${esc(k)}" class="${activeScaleKey === k ? 'active' : ''}">${esc(trackLabel(k))} 专属</button>`).join('')}
+            </div>` : ''}
+            <button class="btn btn-xs btn-primary" id="btn-add-band" type="button">+ 新增等级行</button>
+          </div>
         </div>
+        ${activeScale ? `<p class="rule-hint">正在编辑 <strong>${esc(trackLabel(activeScaleKey))}</strong> 专属换算表${activeScale.name ? `（${esc(activeScale.name)}）` : ''}：该课程类型的等级边界与绩点独立于通用表，其余课程仍使用通用等级表。</p>` : ''}
         <div class="table-wrap">
           <table class="tbl">
             <thead>
@@ -4219,20 +4960,20 @@ function renderGpaRulesTab(el) {
                 <th style="width:86px;">等级</th>
                 <th class="num" style="width:105px;">最低 %</th>
                 <th class="num" style="width:110px;">未加权绩点</th>
-                ${isTable ? trackKeys.map((tk) => `<th class="num" style="width:94px;">${esc(trackLabel(tk))} 绩点</th>`).join('') : ''}
+                ${isTable ? weightTrackKeys.map((tk) => `<th class="num" style="width:94px;">${esc(trackLabel(tk))} 绩点</th>`).join('') : ''}
                 <th style="width:64px;text-align:right;">操作</th>
               </tr>
             </thead>
             <tbody>
               ${bandRows.length === 0
-                ? `<tr><td colspan="${isTable ? 5 + trackKeys.length : 5}" class="muted">暂无等级行，请点击右上角「+ 新增等级行」或应用上方模板。</td></tr>`
+                ? `<tr><td colspan="${isTable ? 5 + weightTrackKeys.length : 5}" class="muted">暂无等级行，请点击右上角「+ 新增等级行」或应用上方模板。</td></tr>`
                 : bandRows.map((b, i) => `
                   <tr>
-                    <td><input type="color" data-bi="${i}" data-bf="color" value="${esc(/^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#4f46e5')}" aria-label="等级颜色" /></td>
+                    <td><input type="color" data-bi="${i}" data-bf="color" value="${esc(/^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#c84332')}" aria-label="等级颜色" /></td>
                     <td><input type="text" data-bi="${i}" data-bf="label" value="${esc(b.label || '')}" placeholder="如 A+" style="width:74px;" /></td>
                     <td class="num"><input type="number" step="0.1" data-bi="${i}" data-bf="minPercent" value="${fmtInputVal(b.minPercent)}" placeholder="留空" style="width:84px;text-align:right;" /></td>
                     <td class="num"><input type="number" step="0.05" data-bi="${i}" data-bf="unweightedGpa" value="${fmtInputVal(b.unweightedGpa)}" placeholder="留空" style="width:86px;text-align:right;" /></td>
-                    ${isTable ? trackKeys.map((tk) => `
+                    ${isTable ? weightTrackKeys.map((tk) => `
                       <td class="num"><input type="number" step="0.05" data-bi="${i}" data-bw="${tk}" value="${fmtInputVal(b.weightedByTrack?.[tk])}" placeholder="留空" style="width:76px;text-align:right;" /></td>
                     `).join('') : ''}
                     <td style="text-align:right;"><button class="btn btn-xs btn-danger" data-del-band="${i}" type="button">删除</button></td>
@@ -4267,7 +5008,12 @@ function renderGpaRulesTab(el) {
                   ${courses.map((c) => {
                     const ov = settings.courseOverrides?.[c.id] || {};
                     const autoTrack = courseTrack(c, settings.profileId);
-                    const tgt = ov.targetLabel || draft.defaultTargetLabel || '';
+                    const courseTrackKey = ov.track || autoTrack;
+                    const courseBands = bandsForTrack(courseTrackKey);
+                    const defaultTarget = courseBands.some((b) => b.label && b.label === draft.defaultTargetLabel)
+                      ? draft.defaultTargetLabel
+                      : (courseBands.find((b) => b.label)?.label || '');
+                    const tgt = ov.targetLabel || defaultTarget;
                     return `
                       <tr id="rule-course-${esc(c.id)}">
                         <td><strong>${esc(c.name)}</strong> ${c.code ? `<span class="muted mono">${esc(c.code)}</span>` : ''}</td>
@@ -4281,12 +5027,12 @@ function renderGpaRulesTab(el) {
                         <td data-label="学分" class="num"><input aria-label="学分" type="number" step="0.5" min="0.25" max="10" data-cov-id="${esc(c.id)}" data-cov-f="credits" style="width:66px;text-align:right;" /></td>
                         <td data-label="计入 GPA"><input aria-label="计入 GPA" type="checkbox" data-cov-id="${esc(c.id)}" data-cov-f="includeInGpa" /></td>
                         <td data-label="总评等级">
-                          <select aria-label="总评等级" data-cov-id="${esc(c.id)}" data-cov-f="gradeLabel">${gradeOptions(bandRows, ov.gradeLabel)}</select>
+                          <select aria-label="总评等级" data-cov-id="${esc(c.id)}" data-cov-f="gradeLabel">${gradeOptions(courseBands, ov.gradeLabel)}</select>
                           <strong data-preview-grade></strong>
                         </td>
                         <td data-label="目标等级">
                           <select aria-label="目标等级" data-cov-id="${esc(c.id)}" data-cov-f="targetLabel">
-                            ${bandRows.filter((b) => b.label).map((b) => `<option value="${esc(b.label)}" ${tgt === b.label ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+                            ${courseBands.filter((b) => b.label).map((b) => `<option value="${esc(b.label)}" ${tgt === b.label ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
                           </select>
                         </td>
                       </tr>
@@ -4321,7 +5067,21 @@ function renderGpaRulesTab(el) {
     </div>
   `;
 
+  const activeBands = () => {
+    const key = ui.rulesScale && draft.trackScales?.[ui.rulesScale] && Array.isArray(draft.trackScales[ui.rulesScale].bands)
+      ? ui.rulesScale
+      : '';
+    if (key) return draft.trackScales[key].bands;
+    return Array.isArray(draft.bands) ? draft.bands : null;
+  };
   const markDirty = () => { ui.rulesDirty = true; updateRulesSandboxDom(); };
+
+  el.querySelectorAll('[data-scale-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      ui.rulesScale = btn.dataset.scaleTab || '';
+      renderGpaRulesTab(el);
+    });
+  });
 
   el.querySelectorAll('[data-apply-tpl]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -4331,6 +5091,7 @@ function renderGpaRulesTab(el) {
       if (template.profileId !== draft.profileId && template.maxGpa != null) ui.rulesTargetGpa = template.maxGpa;
       ui.rulesDraft = deepClone(template);
       ui.activeTplKey = key;
+      ui.rulesScale = '';
       ui.rulesDirty = true;
       renderGpaRulesTab(el);
       el.querySelector('[data-apply-tpl="' + key + '"]')?.focus({ preventScroll: true });
@@ -4360,6 +5121,7 @@ function renderGpaRulesTab(el) {
       if (parsed.profileId !== draft.profileId && parsed.maxGpa != null) ui.rulesTargetGpa = parsed.maxGpa;
       ui.rulesDraft = parsed;
       ui.activeTplKey = null;
+      ui.rulesScale = '';
       ui.rulesDirty = true;
       renderGpaRulesTab(el);
       toast('已导入规则到草稿，请核对后点击「保存 GPA 规则」');
@@ -4396,7 +5158,7 @@ function renderGpaRulesTab(el) {
       const tk = inp.dataset.tk;
       const tf = inp.dataset.tf;
       if (!draft.tracks) draft.tracks = {};
-      if (!draft.tracks[tk]) draft.tracks[tk] = { label: TRACK_LABELS[tk], bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#64748b' };
+      if (!draft.tracks[tk]) draft.tracks[tk] = { label: TRACK_LABELS[tk], bonus: 0, defaultCredits: 1, includeInGpa: true, color: '#7c6a62' };
       if (tf === 'includeInGpa') draft.tracks[tk].includeInGpa = inp.checked;
       else draft.tracks[tk][tf] = nullableInputNum(inp.value);
       markDirty();
@@ -4406,16 +5168,17 @@ function renderGpaRulesTab(el) {
 
   el.querySelectorAll('[data-bi]').forEach((inp) => {
     const handler = () => {
+      const bands = activeBands();
       const i = Number(inp.dataset.bi);
-      if (!draft.bands[i]) return;
+      if (!bands || !bands[i]) return;
       if (inp.dataset.bw) {
-        if (!draft.bands[i].weightedByTrack) draft.bands[i].weightedByTrack = {};
-        draft.bands[i].weightedByTrack[inp.dataset.bw] = nullableInputNum(inp.value);
+        if (!bands[i].weightedByTrack) bands[i].weightedByTrack = {};
+        bands[i].weightedByTrack[inp.dataset.bw] = nullableInputNum(inp.value);
       } else {
         const f = inp.dataset.bf;
-        if (f === 'label') draft.bands[i].label = inp.value;
-        else if (f === 'color') draft.bands[i].color = inp.value;
-        else draft.bands[i][f] = nullableInputNum(inp.value);
+        if (f === 'label') bands[i].label = inp.value;
+        else if (f === 'color') bands[i].color = inp.value;
+        else bands[i][f] = nullableInputNum(inp.value);
       }
       markDirty();
     };
@@ -4423,21 +5186,24 @@ function renderGpaRulesTab(el) {
   });
 
   el.querySelector('#btn-add-band')?.addEventListener('click', () => {
-    if (!Array.isArray(draft.bands)) draft.bands = [];
-    draft.bands.push({
-      label: '',
-      minPercent: null,
-      unweightedGpa: null,
-      color: '#64748b',
-      weightedByTrack: {},
-    });
+    const bands = activeBands();
+    if (bands) {
+      bands.push({
+        label: '',
+        minPercent: null,
+        unweightedGpa: null,
+        color: '#7c6a62',
+        weightedByTrack: {},
+      });
+    }
     ui.rulesDirty = true;
     renderGpaRulesTab(el);
   });
 
   el.querySelectorAll('[data-del-band]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      draft.bands.splice(Number(btn.dataset.delBand), 1);
+      const bands = activeBands();
+      if (bands) bands.splice(Number(btn.dataset.delBand), 1);
       ui.rulesDirty = true;
       renderGpaRulesTab(el);
     });
@@ -4522,13 +5288,50 @@ document.getElementById('view').addEventListener('click', e => {
 document.querySelectorAll('#nav .nav-btn').forEach((b) => {
   b.addEventListener('click', () => goTab(b.dataset.tab));
 });
-document.getElementById('btn-refresh')?.addEventListener('click', () => {
-  loadState({ silent: true }).then(() => toast('已刷新本地数据库'));
+const refreshButton = document.getElementById('btn-refresh');
+const refreshButtonLabel = document.getElementById('btn-refresh-label');
+if (refreshButtonLabel && IS_EXTENSION_RUNTIME) {
+  refreshButtonLabel.textContent = '同步 ManageBac';
+  refreshButton?.setAttribute('title', '直接从 ManageBac 重新读取课程、作业与成绩（纯扩展模式无需 Node.js）');
+}
+refreshButton?.addEventListener('click', async () => {
+  if (!IS_EXTENSION_RUNTIME) {
+    await loadState({ silent: true });
+    toast('已刷新本地数据库');
+    return;
+  }
+  if (refreshButton.disabled) return;
+  const originalLabel = refreshButtonLabel?.textContent || '同步 ManageBac';
+  refreshButton.disabled = true;
+  if (refreshButtonLabel) refreshButtonLabel.textContent = '同步中…';
+  try {
+    const hostAccessGranted = await requestManageBacHostAccess();
+    toast('正在从 ManageBac 读取课程与成绩，请稍候…');
+    const result = await sendExtensionMessage({ type: 'TRIGGER_SYNC', silent: false });
+    await loadState({ silent: true });
+    if (!result?.ok) {
+      toast(result?.hint || '同步未完成，请确认 ManageBac 标签页已打开并登录');
+      return;
+    }
+    const overall = result?.syncReport?.coursesWithOverall ?? result?.coursesWithOverall ?? null;
+    const courseCount = result?.courseCount ?? result?.syncReport?.totalCourses ?? null;
+    if (overall === 0 && courseCount) {
+      toast(hostAccessGranted
+        ? `已同步 ${courseCount} 门课程，但 ManageBac 仍返回 0 门成绩；请确认课程页成绩可见，并查看同步报告。`
+        : '未授予 ManageBac 站点访问权限，后台成绩补全无法读取课程页。请在扩展详情 → 网站访问权限中设为“在所有网站上”，然后刷新 ManageBac 后重试。');
+    } else {
+      toast(`同步完成：${courseCount ?? '—'} 门课程${overall !== null ? `，${overall} 门有总评` : ''}`);
+    }
+  } finally {
+    refreshButton.disabled = false;
+    if (refreshButtonLabel) refreshButtonLabel.textContent = originalLabel;
+  }
 });
 document.getElementById('btn-theme')?.addEventListener('click', () => {
   const cur = appState?.settings?.theme || 'light';
-  const next = cur === 'dark' ? 'light' : 'dark';
-  patchSettings({ theme: next });
+  const sysDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const isDarkNow = cur === 'dark' || (cur === 'system' && sysDark);
+  patchSettings({ theme: isDarkNow ? 'light' : 'dark' });
 });
 document.getElementById('brand-trigger')?.addEventListener('dblclick', () => {
   goTab('gpa-rules');

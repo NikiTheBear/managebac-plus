@@ -48,7 +48,7 @@ function matchCourse(courses, path, text) {
 }
 
 /** Store only text previews, never raw HTML, query tokens or arbitrary destination URLs. */
-export function mergeMessages(dataset, incoming, now) {
+export function mergeMessages(dataset, incoming, now, addedOut = null) {
   const prior = dataset.messages || [];
   if (!Array.isArray(incoming) || !incoming.length) return 0;
   const byId = new Map(prior.map(m => [m.id, m]));
@@ -77,12 +77,16 @@ export function mergeMessages(dataset, incoming, now) {
     const createdAt = Number.isFinite(timestamp) && timestamp <= Date.parse(now) + 60000
       ? new Date(timestamp).toISOString() : old?.createdAt || null;
     const read = old?.read ?? (typeof raw.unread === 'boolean' ? !raw.unread : !prior.length);
-    if (!old && !read && prior.length) added++;
-    byId.set(id, {
+    const entry = {
       id, url, title, detail: detail || old?.detail || '', kind: messageKind(title, path),
       courseId: course?.id || old?.courseId || '', createdAt, receivedAt: old?.receivedAt || now,
       read, starred: old?.starred || false,
-    });
+    };
+    if (!old && !read && prior.length) {
+      added++;
+      if (Array.isArray(addedOut)) addedOut.push(entry);
+    }
+    byId.set(id, entry);
   }
   if (seen.size) {
     dataset.messages = Array.from(byId.values())

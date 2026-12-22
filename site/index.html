@@ -1,0 +1,969 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" class="no-js">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ManageBac+ — 把 ManageBac 变成你的学术驾驶舱</title>
+  <meta name="description" content="ManageBac+ 是一款零服务器优先的开源 Chromium 扩展：自动同步 ManageBac 课程、成绩、作业、课表与消息，生成离线可用的智能学术工作台。支持 AP、A-Level 与 IB DP。" />
+  <meta name="author" content="SCP7097 &amp;&amp; NikiTheBear" />
+  <link rel="canonical" href="https://scp7097.github.io/SCP7097-NikiTheBear/" />
+  <meta property="og:url" content="https://scp7097.github.io/SCP7097-NikiTheBear/" />
+  <meta name="theme-color" content="#f6f0e6" />
+  <meta property="og:title" content="ManageBac+ — 学术驾驶舱" />
+  <meta property="og:description" content="零服务器优先的开源 ManageBac 增强扩展：成绩、趋势、DDL、课表、消息、桌面提醒与精准校时，一站完成。" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="stylesheet" href="assets/styles.css" />
+  <script>
+    document.documentElement.classList.remove('no-js');
+    try {
+      var savedTheme = localStorage.getItem('mbp-site-theme');
+      if (savedTheme === 'dark' || savedTheme === 'light') document.documentElement.dataset.theme = savedTheme;
+      else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.dataset.theme = 'dark';
+    } catch (e) {}
+  </script>
+</head>
+<body class="page-home">
+  <a class="skip-link" href="#main">跳到主要内容</a>
+
+  <!-- ============ Header ============ -->
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="index.html" aria-label="ManageBac+ 首页">
+        <img src="assets/favicon.svg" alt="" width="36" height="36" />
+        <span class="brand-text">
+          <span class="brand-name">ManageBac<span class="plus">+</span></span>
+          <span class="brand-sub">ACADEMIC WORKBENCH</span>
+        </span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="index.html" class="is-active" aria-current="page">首页</a>
+        <a href="#features">核心功能</a>
+        <a href="#gpa-lab">GPA 实验室</a>
+        <a href="#alerts">提醒与校时</a>
+        <a href="docs.html">文档</a>
+        <a href="docs.html#architecture">架构</a>
+      </nav>
+      <div class="header-actions">
+        <button class="search-trigger" type="button" data-search-open aria-label="搜索文档（快捷键 Ctrl 或 Command + K）">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+          <span>搜索文档…</span>
+          <kbd data-shortcut-hint>⌘K</kbd>
+        </button>
+        <a class="icon-btn" href="https://github.com/NikiTheBear/managebac-plus" target="_blank" rel="noopener" aria-label="在 GitHub 查看源码" title="GitHub 源码">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02a9.56 9.56 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85V21c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>
+        </a>
+        <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换深色 / 浅色主题" title="切换主题">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
+        </button>
+        <a class="btn btn-primary btn-sm header-cta" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+          下载扩展
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+        </a>
+        <button class="icon-btn menu-toggle" id="menu-toggle" type="button" aria-label="打开导航菜单" aria-expanded="false" aria-controls="mobile-drawer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <div class="mobile-drawer" id="mobile-drawer" hidden>
+    <a class="mobile-link is-active" href="index.html">首页 <span>HOME</span></a>
+    <a class="mobile-link" href="#features">核心功能 <span>FEATURES</span></a>
+    <a class="mobile-link" href="#gpa-lab">GPA 实验室 <span>GPA LAB</span></a>
+    <a class="mobile-link" href="#alerts">提醒与校时 <span>ALERTS</span></a>
+    <a class="mobile-link" href="docs.html">文档中心 <span>DOCS</span></a>
+    <a class="mobile-link" href="docs.html#architecture">架构 <span>ARCH</span></a>
+    <div class="mobile-foot">
+      <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>下载纯扩展版 v0.6.1</a>
+      <a class="btn btn-outline" href="docs.html#install">查看安装文档</a>
+    </div>
+  </div>
+
+  <main id="main">
+    <!-- ============ Hero ============ -->
+    <section class="hero">
+      <div class="hero-sky" aria-hidden="true"></div>
+      <span class="hero-diamond d1" aria-hidden="true"></span>
+      <span class="hero-diamond d2" aria-hidden="true"></span>
+
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <b>v0.6.1</b> · 零服务器优先 · 开源 Chromium 扩展
+          </div>
+          <h1>把 ManageBac<br />变成你的<br /><span class="hl">学术驾驶舱</span></h1>
+          <p class="hero-lead">
+            ManageBac+ 自动同步你的<strong>课程、成绩、作业、课表与消息</strong>，在浏览器里生成一个离线可用的智能工作台。支持 AP、A-Level 与 IB DP —— 不用 Node.js，也没有云端账号。
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+              下载 v0.6.1
+              <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+            </a>
+            <a class="btn btn-outline" href="docs.html">
+              阅读文档
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5zM4 19a2.5 2.5 0 0 1 2.5-2.5H20"/></svg>
+            </a>
+            <a class="btn btn-ghost" href="#features">先看看功能 ↓</a>
+          </div>
+          <ul class="hero-checks" aria-label="产品特点">
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>无需 Node.js</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>数据仅存本机</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>Chrome / Edge 可用</li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>MIT 开源</li>
+          </ul>
+        </div>
+
+        <div class="hero-stage">
+          <figure class="hero-postcard" aria-hidden="true">
+            <img src="assets/campus.svg" alt="" width="320" height="230" />
+            <figcaption><span>BNDS · 红砖与校门</span><span>1952</span></figcaption>
+          </figure>
+
+          <div class="wb-window" aria-label="ManageBac+ 工作台交互预览">
+            <div class="wb-titlebar">
+              <div class="wb-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <div class="wb-address"><i></i>managebac-plus · 工作台</div>
+              <span class="wb-demo-tag">交互预览 · 示例数据</span>
+            </div>
+            <div class="wb-body">
+              <aside class="wb-side">
+                <div class="wb-side-brand">
+                  <img src="assets/favicon.svg" alt="" />
+                  <div><b>ManageBac+</b><small>v0.6.1</small></div>
+                </div>
+                <div class="wb-side-label">今日</div>
+                <nav class="wb-nav" aria-label="工作台预览视图">
+                  <button class="wb-nav-btn is-active" type="button" data-wb-tab="home" aria-pressed="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
+                    <span>首页</span>
+                  </button>
+                  <button class="wb-nav-btn" type="button" data-wb-tab="trends" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l6-6 4 4 8-8"/><path d="M14 7h7v7"/></svg>
+                    <span>成绩趋势</span>
+                  </button>
+                </nav>
+                <div class="wb-side-label" style="margin-top:8px">学习</div>
+                <nav class="wb-nav" aria-label="工作台预览视图（续）">
+                  <button class="wb-nav-btn" type="button" data-wb-tab="schedule" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h2M14 14h2M8 18h2"/></svg>
+                    <span>智能课表</span>
+                  </button>
+                  <button class="wb-nav-btn" type="button" data-wb-tab="inbox" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>
+                    <span>消息中心</span>
+                    <span class="wb-nav-dot">2</span>
+                  </button>
+                </nav>
+                <div class="wb-side-static" aria-hidden="true">
+                  <div class="wb-static-row"><i></i>GPA 与算分</div>
+                  <div class="wb-static-row"><i></i>作业与 DDL</div>
+                  <div class="wb-static-row"><i></i>课程体系与规则</div>
+                </div>
+                <div class="wb-side-foot">
+                  <div class="wb-sync-state">
+                    <i></i>
+                    <span>示例预览 · 2 分钟前<small>8 门课程 · 4 个 DDL</small></span>
+                  </div>
+                  <span class="wb-mode-pill">零服务器模式</span>
+                </div>
+              </aside>
+
+              <div class="wb-main">
+                <div class="wb-head">
+                  <div>
+                    <h3 id="wb-title">首页</h3>
+                    <p id="wb-sub">总 GPA、各科统计与未来 DDL</p>
+                  </div>
+                  <span class="wb-head-btn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+                    同步 ManageBac
+                  </span>
+                </div>
+
+                <div class="wb-panels">
+                  <!-- Panel: Home -->
+                  <section class="wb-panel is-active" data-wb-panel="home" aria-label="首页预览">
+                    <div class="wb-card wb-overview">
+                      <div class="wb-overview-main">
+                        <div class="wb-donut" aria-hidden="true">
+                          <svg viewBox="0 0 56 56"><circle class="ring-bg" cx="28" cy="28" r="22"/><circle class="ring-val" cx="28" cy="28" r="22"/></svg>
+                          <b>4.04</b>
+                        </div>
+                        <div>
+                          <span class="wb-kicker">总 GPA · BNDS 4.3 制</span>
+                          <div class="wb-gpa-line"><b>4.04</b><span>/ 4.30</span><em>↑ 0.06</em></div>
+                          <small>较上次快照 · 目标 A+ 4.30</small>
+                        </div>
+                      </div>
+                      <div class="wb-mini-stats">
+                        <div><span>已同步课程</span><b>8</b></div>
+                        <div><span>今日课程</span><b>4</b></div>
+                        <div><span>待办 DDL</span><b>4</b></div>
+                        <div><span>未读消息</span><b class="hot">2</b></div>
+                      </div>
+                    </div>
+
+                    <div class="wb-home-grid">
+                      <div class="wb-card wb-chart">
+                        <div class="wb-card-head"><b>各科 GPA 统计</b><span>8 门课程 · 示例数据</span></div>
+                        <div class="wb-bars" role="img" aria-label="AP Chemistry 4.0、AP Physics 4.0、AP CSA 4.3、AP Calculus BC 4.0、PreAP English 3.75、Visual Art 4.3、Chinese 4.15、Geography 4.0">
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.0</span><div class="wb-bar-track"><i style="--h:93%;--c:var(--wb-teal);--i:0"></i></div><span class="wb-bar-name">Chem</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.0</span><div class="wb-bar-track"><i style="--h:93%;--c:var(--wb-teal);--i:1"></i></div><span class="wb-bar-name">Phys</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.3</span><div class="wb-bar-track"><i style="--h:100%;--c:var(--wb-amber);--i:2"></i></div><span class="wb-bar-name">CSA</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.0</span><div class="wb-bar-track"><i style="--h:93%;--c:var(--wb-blue);--i:3"></i></div><span class="wb-bar-name">Calc</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">3.75</span><div class="wb-bar-track"><i style="--h:87%;--c:var(--wb-violet);--i:4"></i></div><span class="wb-bar-name">Eng</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.3</span><div class="wb-bar-track"><i style="--h:100%;--c:var(--wb-rose);--i:5"></i></div><span class="wb-bar-name">Art</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.15</span><div class="wb-bar-track"><i style="--h:96.5%;--c:var(--wb-verm);--i:6"></i></div><span class="wb-bar-name">Chin</span></div>
+                          <div class="wb-bar-col"><span class="wb-bar-val">4.0</span><div class="wb-bar-track"><i style="--h:93%;--c:var(--wb-green);--i:7"></i></div><span class="wb-bar-name">Geo</span></div>
+                        </div>
+                      </div>
+                      <div class="wb-card wb-deadlines">
+                        <div class="wb-card-head"><b>未来 7 天 DDL</b><span>4 项待办</span></div>
+                        <ul class="wb-ddl">
+                          <li><span class="wb-ddl-date hot">今天</span><div><b>Lab Report: Conservation of Momentum</b><small>AP Physics I · 23:59</small></div></li>
+                          <li><span class="wb-ddl-date">2 天后</span><div><b>Series &amp; Convergence Problem Set</b><small>AP Calculus BC 10 · 21:00</small></div></li>
+                          <li><span class="wb-ddl-date">4 天后</span><div><b>Rhetorical Analysis Essay Draft</b><small>PreAP English · 22:00</small></div></li>
+                          <li><span class="wb-ddl-date">6 天后</span><div><b>ArrayList FRQ Practice Set</b><small>AP Computer Science A · 18:00</small></div></li>
+                        </ul>
+                      </div>
+                    </div>
+                  </section>
+
+                  <!-- Panel: Trends -->
+                  <section class="wb-panel" data-wb-panel="trends" aria-label="成绩趋势预览">
+                    <div class="wb-trend-top">
+                      <div class="wb-stat-tile"><span>当前总 GPA</span><b>4.04</b><em>↑ 0.18 · 近 30 天</em></div>
+                      <div class="wb-stat-tile"><span>AP 课程均分</span><b>4.14</b><em>4 门计入</em></div>
+                      <div class="wb-stat-tile"><span>Major 曲线</span><b>92.8%</b><em>自动识别</em></div>
+                    </div>
+                    <div class="wb-card wb-trend-chart">
+                      <div class="wb-card-head">
+                        <b>总 GPA 趋势</b>
+                        <span class="wb-legend"><i></i>总 GPA <i class="sky"></i>英语</span>
+                      </div>
+                      <svg class="wb-trend-svg" viewBox="0 0 560 168" role="img" aria-label="总 GPA 从 3.86 上升至 4.04 的趋势示意">
+                        <defs>
+                          <linearGradient id="wbArea" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0" stop-color="#d94836" stop-opacity="0.24"/>
+                            <stop offset="1" stop-color="#d94836" stop-opacity="0"/>
+                          </linearGradient>
+                        </defs>
+                        <line class="grid-line" x1="34" y1="32" x2="548" y2="32"/><text class="axis-text" x="24" y="35" text-anchor="end">4.3</text>
+                        <line class="grid-line" x1="34" y1="60" x2="548" y2="60"/><text class="axis-text" x="24" y="63" text-anchor="end">4.1</text>
+                        <line class="grid-line" x1="34" y1="88" x2="548" y2="88"/><text class="axis-text" x="24" y="91" text-anchor="end">3.9</text>
+                        <line class="grid-line" x1="34" y1="116" x2="548" y2="116"/><text class="axis-text" x="24" y="119" text-anchor="end">3.7</text>
+                        <line class="grid-line" x1="34" y1="144" x2="548" y2="144"/><text class="axis-text" x="24" y="147" text-anchor="end">3.5</text>
+                        <text class="axis-text" x="64" y="162" text-anchor="middle">9 月</text>
+                        <text class="axis-text" x="204" y="162" text-anchor="middle">10 月</text>
+                        <text class="axis-text" x="344" y="162" text-anchor="middle">11 月</text>
+                        <text class="axis-text" x="484" y="162" text-anchor="middle">12 月</text>
+                        <path class="area-gpa" d="M46 93.6 L116 88 L186 86.6 L256 79.6 L326 76.8 L396 72.6 L466 71.2 L534 68.4 L534 144 L46 144 Z"/>
+                        <polyline class="line-eng" points="46,144 116,144 186,130 256,109 326,109 396,109 466,102 534,102"/>
+                        <polyline class="line-gpa" points="46,93.6 116,88 186,86.6 256,79.6 326,76.8 396,72.6 466,71.2 534,68.4"/>
+                        <circle class="dot-gpa" cx="46" cy="93.6" r="3.2" style="--i:0"/>
+                        <circle class="dot-gpa" cx="116" cy="88" r="3.2" style="--i:1"/>
+                        <circle class="dot-gpa" cx="186" cy="86.6" r="3.2" style="--i:2"/>
+                        <circle class="dot-gpa" cx="256" cy="79.6" r="3.2" style="--i:3"/>
+                        <circle class="dot-gpa" cx="326" cy="76.8" r="3.2" style="--i:4"/>
+                        <circle class="dot-gpa" cx="396" cy="72.6" r="3.2" style="--i:5"/>
+                        <circle class="dot-gpa" cx="466" cy="71.2" r="3.2" style="--i:6"/>
+                        <circle class="dot-last" cx="534" cy="68.4" r="4.2" style="--i:7"/>
+                        <g>
+                          <rect x="482" y="42" width="54" height="19" rx="9.5" fill="#d94836"/>
+                          <text x="509" y="55" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff" font-family="JetBrains Mono, Consolas, monospace">4.04</text>
+                        </g>
+                      </svg>
+                    </div>
+                    <div class="wb-trend-foot">
+                      <span>自然日快照去重</span><span>1 条快照自动回填历史</span><span>Major / Minor 自动识别</span>
+                    </div>
+                  </section>
+
+                  <!-- Panel: Schedule -->
+                  <section class="wb-panel" data-wb-panel="schedule" aria-label="智能课表预览">
+                    <div class="wb-pill-row">
+                      <div class="wb-pills"><span class="is-active">周视图</span><span>今天</span><span>明天</span></div>
+                      <span class="wb-remind-pill">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20h4"/></svg>
+                        🔔 提醒设置
+                      </span>
+                    </div>
+                    <div class="wb-card wb-week">
+                      <div class="wb-week-grid" role="img" aria-label="示例周课表：周一至周五共 15 节课">
+                        <div class="wk-head"></div><div class="wk-head">周一</div><div class="wk-head">周二</div><div class="wk-head is-today">周三</div><div class="wk-head">周四</div><div class="wk-head">周五</div>
+
+                        <div class="wk-period">1</div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-teal"><b>AP Chemistry 10</b><small>S304</small></div></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-teal"><b>AP Physics I</b><small>S401</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-blue"><b>AP Calculus BC 10</b><small>B208</small></div></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-amber"><b>AP CSA</b><small>T302</small></div></div>
+
+                        <div class="wk-period">2</div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-blue"><b>AP Calculus BC 10</b><small>B208</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-teal"><b>AP Chemistry 10</b><small>S304</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell"></div>
+
+                        <div class="wk-period">3</div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-rose"><b>Chinese</b><small>A306</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-violet"><b>PreAP English</b><small>A212</small></div></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-rose"><b>Chinese</b><small>A306</small></div></div>
+
+                        <div class="wk-period">4</div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-violet"><b>PreAP English</b><small>A212</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-rose"><b>Visual Art 10</b><small>Art 2F</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell"></div>
+
+                        <div class="wk-period">5</div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-green"><b>Geography</b><small>B115</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-teal"><b>AP Physics I</b><small>S401</small></div></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-green"><b>Geography</b><small>B115</small></div></div>
+
+                        <div class="wk-period">6</div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-amber"><b>AP CSA</b><small>T302</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell has-class"><div class="wk-chip t-green"><b>PE</b><small>Gym</small></div></div>
+                        <div class="wk-cell"></div>
+                        <div class="wk-cell"></div>
+                      </div>
+                    </div>
+                    <div class="wb-next">
+                      <span class="wb-next-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20h4"/></svg></span>
+                      <div><b>下节课 · AP Physics I</b><small>S401 · 还有 5 分钟上课</small></div>
+                      <span class="wb-next-tag">课前提醒</span>
+                    </div>
+                  </section>
+
+                  <!-- Panel: Inbox -->
+                  <section class="wb-panel" data-wb-panel="inbox" aria-label="消息中心预览">
+                    <div class="wb-pill-row">
+                      <div class="wb-pills"><span class="is-active">全部</span><span>班级消息</span><span>私信</span><span>成绩</span><span>作业与改期</span></div>
+                      <span class="wb-search-pill">搜索消息…</span>
+                    </div>
+                    <div class="wb-card wb-inbox-card">
+                      <div class="wb-msg">
+                        <span class="wb-kind grade">成绩</span>
+                        <div class="wb-msg-body"><b>Stoichiometry Practice 已出分</b><small>AP Chemistry 10 · 24 / 25 · A</small></div>
+                        <time>10 分钟前</time><span class="wb-unread" aria-label="未读"></span>
+                      </div>
+                      <div class="wb-msg">
+                        <span class="wb-kind announce">班级消息</span>
+                        <div class="wb-msg-body"><b>本周实验课调至物理实验室</b><small>AP Physics I · 请带好实验记录本和计算器</small></div>
+                        <time>35 分钟前</time><span class="wb-unread" aria-label="未读"></span>
+                      </div>
+                      <div class="wb-msg">
+                        <span class="wb-kind private">私信</span>
+                        <div class="wb-msg-body"><b>关于你的写作提纲</b><small>PreAP English · 第二段的例子很清楚，请再补充一句…</small></div>
+                        <time>2 小时前</time><span class="wb-unread read"></span>
+                      </div>
+                      <div class="wb-msg">
+                        <span class="wb-kind notice">站内通知</span>
+                        <div class="wb-msg-body"><b>图书馆开放时间调整</b><small>本周五图书馆提前一小时闭馆。</small></div>
+                        <time>昨天</time><span class="wb-unread read"></span>
+                      </div>
+                    </div>
+                    <div class="wb-inbox-foot">
+                      <span>仅保存于本机 · 不修改原站已读状态</span>
+                      <span>未读 2 · 已收藏 1 · 本地识别成绩 / 改期 / 评语</span>
+                    </div>
+                  </section>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-float notif" aria-hidden="true">
+            <img src="assets/favicon.svg" alt="" />
+            <div class="hf-body">
+              <div class="hf-top"><span>ManageBac+ · 上课提醒</span><span>现在</span></div>
+              <b>AP Physics I · S401</b>
+              <p>还有 5 分钟上课（课前提醒）</p>
+            </div>
+          </div>
+          <div class="hero-float clock" aria-hidden="true">
+            <div class="hf-top"><i></i>精准校时 · 学校服务器</div>
+            <div class="hf-value"><b>+0.24 s</b><span>已校准</span></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="container">
+        <div class="hero-stats">
+          <div class="stat"><b>3</b><span>课程体系</span><small>BNDS AP · A-Level · IB DP</small></div>
+          <div class="stat"><b>8</b><span>工作台模块</span><small>首页到规则配置，一应俱全</small></div>
+          <div class="stat"><b>4</b><span>自动同步档位</span><small>30s · 60s · 5m · 15m</small></div>
+          <div class="stat"><b>0</b><span>必需服务器</span><small>纯扩展模式开箱即用</small></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Features Bento ============ -->
+    <section class="section features" id="features">
+      <div class="container">
+        <header class="section-head" data-reveal>
+          <div class="section-label"><span>01</span> 核心能力</div>
+          <div class="section-head-row">
+            <h2>不是又一个成绩查看器，<br />而是完整的学习操作系统。</h2>
+            <p>把散落在 ManageBac 各个页面里的信息收拢到一处：成绩、趋势、作业、课表、消息与提醒，用自己的节奏看清每一天。</p>
+          </div>
+        </header>
+
+        <div class="bento">
+          <article class="bento-card span-7" data-reveal>
+            <div class="bento-top">
+              <span class="bento-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+              </span>
+              <span class="bento-tag">#home</span>
+            </div>
+            <h3>成绩驾驶舱</h3>
+            <p>总 GPA、单科 GPA 柱状图、近期动态与 DDL、提分机会一屏掌握。点击任意科目卡片，直接下钻到该课程的作业、消息与独立模拟器。</p>
+            <div class="visual-gpa" aria-hidden="true">
+              <div class="vg-score">
+                <span class="vg-num">4.04</span>
+                <span class="vg-max">/ 4.30</span>
+                <em>BNDS 4.3 制 · 总 GPA</em>
+              </div>
+              <div class="vg-bars">
+                <div class="vg-bar" style="--h:90%;--c:var(--c-teal);--i:0"><i></i><span>Chem</span></div>
+                <div class="vg-bar" style="--h:90%;--c:var(--c-teal);--i:1"><i></i><span>Physics</span></div>
+                <div class="vg-bar" style="--h:100%;--c:var(--c-amber);--i:2"><i></i><span>CSA</span></div>
+                <div class="vg-bar" style="--h:90%;--c:var(--c-blue);--i:3"><i></i><span>Calc</span></div>
+                <div class="vg-bar" style="--h:82%;--c:var(--c-violet);--i:4"><i></i><span>English</span></div>
+                <div class="vg-bar" style="--h:94%;--c:var(--c-rose);--i:5"><i></i><span>Chinese</span></div>
+              </div>
+            </div>
+          </article>
+
+          <article class="bento-card span-5" data-reveal style="--reveal-delay:80ms">
+            <div class="bento-top">
+              <span class="bento-icon sky">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M8 14h2M14 14h2M8 18h2"/></svg>
+              </span>
+              <span class="bento-tag">#schedule</span>
+            </div>
+            <h3>轮转智能课表</h3>
+            <p>今天 / 明天 / 周视图自由切换，支持轮转课表、<code>.ics</code> 导入与手动编辑；手动课表不会被自动同步覆盖。</p>
+            <div class="mini-week" aria-hidden="true">
+              <div></div><div class="mw-head">周一</div><div class="mw-head">周二</div><div class="mw-head">周三</div><div class="mw-head">周四</div><div class="mw-head">周五</div>
+              <div class="mw-period">1</div><div class="mw-cell fill teal"><span>Chem</span></div><div class="mw-cell fill teal"><span>Physics</span></div><div class="mw-cell"></div><div class="mw-cell fill blue"><span>Calc</span></div><div class="mw-cell fill amber"><span>CSA</span></div>
+              <div class="mw-period">2</div><div class="mw-cell fill blue"><span>Calc</span></div><div class="mw-cell"></div><div class="mw-cell fill teal"><span>Chem</span></div><div class="mw-cell"></div><div class="mw-cell"></div>
+              <div class="mw-period">3</div><div class="mw-cell"></div><div class="mw-cell fill rose"><span>Chinese</span></div><div class="mw-cell"></div><div class="mw-cell fill violet"><span>English</span></div><div class="mw-cell fill rose"><span>Chinese</span></div>
+              <div class="mw-period">4</div><div class="mw-cell fill violet"><span>English</span></div><div class="mw-cell"></div><div class="mw-cell fill rose"><span>Art</span></div><div class="mw-cell"></div><div class="mw-cell"></div>
+              <div class="mw-period">5</div><div class="mw-cell"></div><div class="mw-cell fill green"><span>Geo</span></div><div class="mw-cell"></div><div class="mw-cell fill teal"><span>Physics</span></div><div class="mw-cell fill green"><span>Geo</span></div>
+            </div>
+            <div class="mini-next">
+              <i></i><b>下节课 · AP Physics I · S401</b><span>5 分钟后</span>
+            </div>
+          </article>
+
+          <article class="bento-card span-4" data-reveal>
+            <div class="bento-top">
+              <span class="bento-icon violet">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>
+              </span>
+              <span class="bento-tag">#messages</span>
+            </div>
+            <h3>消息中心</h3>
+            <p>通知、班级动态、讨论与私信摘要，加上本地识别的成绩、改期、提交状态与历史评语。</p>
+            <div class="mini-inbox" aria-hidden="true">
+              <div class="mini-msg"><span class="kind kind-grade">成绩</span><div><b>Stoichiometry Practice 已出分</b><small>AP Chemistry 10 · 24 / 25</small></div><span class="unread-dot"></span></div>
+              <div class="mini-msg"><span class="kind kind-class">班级</span><div><b>本周实验课调至物理实验室</b><small>AP Physics I · 35 分钟前</small></div><span class="unread-dot"></span></div>
+              <div class="mini-msg"><span class="kind kind-dm">私信</span><div><b>关于你的写作提纲</b><small>PreAP English · 2 小时前</small></div></div>
+            </div>
+          </article>
+
+          <article class="bento-card span-4" data-reveal style="--reveal-delay:70ms">
+            <div class="bento-top">
+              <span class="bento-icon amber">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></svg>
+              </span>
+              <span class="bento-tag">#simulator</span>
+            </div>
+            <h3>GPA 模拟器</h3>
+            <p>解析 Task Category Averages 分类权重，支持多未考分类联动反推，也能假设新增作业做沙盒演练。</p>
+            <div class="mini-sim" aria-hidden="true">
+              <div class="sim-row"><span>Labs / Assessments</span><b>96.0% · 20%</b><span class="sim-track"><i style="--w:96%;--c:var(--c-teal)"></i></span></div>
+              <div class="sim-row"><span>Tests (Majors)</span><b>91.0% · 30%</b><span class="sim-track"><i style="--w:91%;--c:var(--c-blue)"></i></span></div>
+              <div class="sim-row"><span>Final Exam（假设 94%）</span><b>94.0% · 20%</b><span class="sim-track"><i style="--w:94%;--c:var(--c-violet)"></i></span></div>
+              <div class="sim-result"><span>拖动未考分类，实时反推总评</span><b>93.8% · A</b></div>
+            </div>
+          </article>
+
+          <article class="bento-card span-4 card-alert" data-reveal style="--reveal-delay:140ms">
+            <div class="bento-top">
+              <span class="bento-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20h4"/></svg>
+              </span>
+              <span class="bento-tag">#alerts</span>
+            </div>
+            <h3>提醒与精准校时</h3>
+            <p>刚下课或课前 N 分钟提醒下一节课；老师发新消息、成绩或评语更新时弹出桌面通知，点击直达对应页面。</p>
+            <div class="mini-alert" aria-hidden="true">
+              <div class="mini-toast">
+                <img src="assets/favicon.svg" alt="" />
+                <div>
+                  <small>ManageBac+ · 成绩更新</small>
+                  <b>AP Chemistry 10 · Stoichiometry Practice 已出分</b>
+                  <span>24 / 25（A）· 点击跳转到科目详情</span>
+                </div>
+              </div>
+              <div class="mini-clock"><span><i></i>优先读取学校服务器 HTTP Date 头</span><b>+0.24 s</b></div>
+            </div>
+          </article>
+
+          <article class="bento-card span-12 bento-extras" data-reveal>
+            <div class="extra-item">
+              <span class="extra-kicker" style="--c:var(--c-blue)"><i></i>DDL</span>
+              <h4>作业与 DDL</h4>
+              <p>全部待办、紧急 / 逾期、Summative / Formative 与已完成筛选；未来 14 天日期条、月历、手动任务与 <code>.ics</code> 导出。</p>
+            </div>
+            <div class="extra-item">
+              <span class="extra-kicker" style="--c:var(--c-rose)"><i></i>TRENDS</span>
+              <h4>成绩趋势</h4>
+              <p>按自然日去重记录 GPA 快照，追踪总 GPA、单科总评与 Major / Minor 曲线；只有 1 条快照时用已出分作业回填估算历史。</p>
+            </div>
+            <div class="extra-item">
+              <span class="extra-kicker" style="--c:var(--c-teal)"><i></i>DATA</span>
+              <h4>数据自主</h4>
+              <p>数据保存在本机 <code>chrome.storage.local</code>，支持 JSON 备份导出与导入；可选本地服务镜像到 <code>data/db.json</code>。</p>
+            </div>
+            <div class="extra-item">
+              <span class="extra-kicker" style="--c:var(--c-amber)"><i></i>PROFILES</span>
+              <h4>三套课程体系</h4>
+              <p>BNDS AP、A-Level 与 IB DP 内置可编辑模板，支持逐科覆写、加权表与导入 / 导出，按校规调整自己的算法。</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ GPA Lab ============ -->
+    <section class="section gpa-lab" id="gpa-lab">
+      <div class="container gpa-grid">
+        <div class="gpa-copy" data-reveal>
+          <div class="section-label"><span>02</span> 规则引擎</div>
+          <h2>每一所学校，<br />都有自己的算法。</h2>
+          <p>ManageBac+ 把 GPA 规则做成可视化、可编辑、可导出的模板，而不是写死在代码里的黑盒。BNDS 新界面内置 4.3 制官方规则，并单独维护 CNCC 2026–2027 学年 GPA 表。</p>
+          <ul class="check-list">
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg><span><b>三种加权模式</b>：无加权、<code>additive</code> 加分制与独立 <code>table</code> 加权表。</span></li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg><span><b>逐科覆写与排除</b>：CNCC 独立分界线、PE / Advisory 等自动排除。</span></li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg><span><b>四舍五入与截断</b>：定级前取整、小数位精度与 GPA 展示位数都能调。</span></li>
+            <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg><span><b>模板可迁移</b>：整套规则支持 JSON 导入 / 导出，换机或换体系不用重填。</span></li>
+          </ul>
+          <div class="profile-chips" aria-label="支持的课程体系">
+            <span><i style="--c:var(--c-teal)"></i>BNDS AP</span>
+            <span><i style="--c:var(--c-blue)"></i>A-Level</span>
+            <span><i style="--c:var(--c-violet)"></i>IB DP</span>
+            <span><i style="--c:var(--faint)"></i>IBMYP · 规划中</span>
+          </div>
+          <a class="text-link" href="docs.html#gpa-rules">查看完整规则与分界线 <span aria-hidden="true">→</span></a>
+        </div>
+
+        <div class="calc-card" id="gpa-calculator" data-reveal style="--reveal-delay:100ms">
+          <div class="calc-head">
+            <div>
+              <span class="calc-kicker">Interactive Demo</span>
+              <h3>BNDS GPA 计算器</h3>
+            </div>
+            <span class="calc-badge">内置模板</span>
+          </div>
+          <p class="calc-note">拖动每门课的总评百分比，实时查看等级与 GPA 变化。按 BNDS 4.3 制内置规则计算，PE 默认排除；结果四舍五入保留 2 位小数。</p>
+          <div class="calc-rows">
+            <div class="calc-row" data-course="chem" data-scale="general" data-grade="94" style="--c:var(--c-teal)">
+              <div class="calc-row-head">
+                <span class="course-dot"></span>
+                <div class="calc-name"><b>AP Chemistry 10</b><small>AP · 通用等级表</small></div>
+                <span class="calc-band" data-band>A</span>
+                <span class="calc-gpa" data-gpa>4.00</span>
+              </div>
+              <input type="range" min="0" max="100" step="0.5" value="94" aria-label="AP Chemistry 10 总评百分比" />
+              <div class="calc-range-meta"><span>0</span><output data-pct>94.0%</output><span>100</span></div>
+            </div>
+            <div class="calc-row" data-course="physics" data-scale="general" data-grade="92" style="--c:var(--c-blue)">
+              <div class="calc-row-head">
+                <span class="course-dot"></span>
+                <div class="calc-name"><b>AP Physics I</b><small>AP · 通用等级表</small></div>
+                <span class="calc-band" data-band>A</span>
+                <span class="calc-gpa" data-gpa>4.00</span>
+              </div>
+              <input type="range" min="0" max="100" step="0.5" value="92" aria-label="AP Physics I 总评百分比" />
+              <div class="calc-range-meta"><span>0</span><output data-pct>92.0%</output><span>100</span></div>
+            </div>
+            <div class="calc-row" data-course="csa" data-scale="general" data-grade="97" style="--c:var(--c-amber)">
+              <div class="calc-row-head">
+                <span class="course-dot"></span>
+                <div class="calc-name"><b>AP Computer Science A</b><small>AP · 通用等级表</small></div>
+                <span class="calc-band" data-band>A+</span>
+                <span class="calc-gpa" data-gpa>4.30</span>
+              </div>
+              <input type="range" min="0" max="100" step="0.5" value="97" aria-label="AP Computer Science A 总评百分比" />
+              <div class="calc-range-meta"><span>0</span><output data-pct>97.0%</output><span>100</span></div>
+            </div>
+            <div class="calc-row" data-course="english" data-scale="general" data-grade="89" style="--c:var(--c-violet)">
+              <div class="calc-row-head">
+                <span class="course-dot"></span>
+                <div class="calc-name"><b>PreAP English</b><small>PreAP · 通用等级表</small></div>
+                <span class="calc-band" data-band>A-</span>
+                <span class="calc-gpa" data-gpa>3.75</span>
+              </div>
+              <input type="range" min="0" max="100" step="0.5" value="89" aria-label="PreAP English 总评百分比" />
+              <div class="calc-range-meta"><span>0</span><output data-pct>89.0%</output><span>100</span></div>
+            </div>
+            <div class="calc-row" data-course="chinese" data-scale="cncc" data-grade="91.5" style="--c:var(--c-rose)">
+              <div class="calc-row-head">
+                <span class="course-dot"></span>
+                <div class="calc-name"><b>Chinese</b><small>CNCC · 2026–2027 专属表</small></div>
+                <span class="calc-band" data-band>A</span>
+                <span class="calc-gpa" data-gpa>4.15</span>
+              </div>
+              <input type="range" min="0" max="100" step="0.5" value="91.5" aria-label="Chinese 总评百分比" />
+              <div class="calc-range-meta"><span>0</span><output data-pct>91.5%</output><span>100</span></div>
+            </div>
+          </div>
+          <div class="calc-summary" aria-live="polite">
+            <div class="calc-ring" aria-hidden="true">
+              <svg viewBox="0 0 120 120"><circle class="ring-bg" cx="60" cy="60" r="40"/><circle class="ring-val" id="calc-ring-value" cx="60" cy="60" r="40"/></svg>
+              <div><b id="calc-total">4.04</b><span>/ 4.30</span></div>
+            </div>
+            <div class="calc-summary-copy">
+              <span class="calc-kicker">总 GPA · 未加权</span>
+              <strong id="calc-verdict">稳稳落在 A 档</strong>
+              <p id="calc-detail">5 门计入课程 · PE 已按规则排除 · 最大值 4.30</p>
+            </div>
+            <button type="button" class="btn btn-outline" id="calc-reset">重置示例</button>
+          </div>
+          <p class="calc-excluded"><i></i>PE（97%）按 BNDS 默认排除规则不计入总 GPA · 以上为演示计算，实际以工作台规则页为准</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Alerts & Clock ============ -->
+    <section class="section alerts" id="alerts">
+      <div class="container alerts-grid">
+        <div class="alerts-copy" data-reveal>
+          <div class="section-label light"><span>03</span> 提醒与校时</div>
+          <h2>在该响的时候，<br />恰好响一声。</h2>
+          <p>上课、消息、成绩——三类关键变化，交给浏览器后台盯着。校时优先读取 ManageBac 学校服务器的 HTTP <code style="background:rgba(255,246,235,.1);border-color:rgba(255,246,235,.14);color:#ffc4b7">Date</code> 响应头，让每一次提醒都踩在学校的钟点上。</p>
+          <ul class="alert-points">
+            <li>
+              <span class="ap-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6"/><path d="M10 20h4"/></svg></span>
+              <div><b>上课提醒</b><span>默认「刚下课」提醒下一节；也可切换为课前 1–60 分钟自定义提前量。</span></div>
+            </li>
+            <li>
+              <span class="ap-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg></span>
+              <div><b>老师新消息与成绩变化</b><span>新通知、班级动态、私信摘要、新成绩、改分、总评变化、分类出分与新评语，同批合并为一条。</span></div>
+            </li>
+            <li>
+              <span class="ap-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg></span>
+              <div><b>精准校时</b><span>学校服务器 → 公开授时接口 → 本机时钟逐级回退；每 6 小时自动校准一次。</span></div>
+            </li>
+          </ul>
+        </div>
+
+        <div class="alerts-stage" data-reveal style="--reveal-delay:100ms">
+          <div class="notif-demo" id="notif-demo">
+            <div class="notif-tabs" role="tablist" aria-label="桌面提醒类型">
+              <button type="button" role="tab" aria-selected="true" data-notif-tab="class">上课提醒</button>
+              <button type="button" role="tab" aria-selected="false" data-notif-tab="message">老师新消息</button>
+              <button type="button" role="tab" aria-selected="false" data-notif-tab="grade">成绩 / 评语</button>
+            </div>
+            <div class="notif-canvas">
+              <div class="notif-toast" id="notif-toast" role="tabpanel" aria-live="polite">
+                <div class="notif-app-icon"><img src="assets/favicon.svg" alt="" /></div>
+                <div class="notif-content">
+                  <div class="notif-source"><span>ManageBac+</span><time>现在</time></div>
+                  <strong id="notif-title">上课提醒 · 刚下课</strong>
+                  <p id="notif-body">AP Physics I · S401 · 10:05 上课（还有 10 分钟）</p>
+                  <span class="notif-route" id="notif-route">点击跳转 → 智能课表 #schedule</span>
+                </div>
+              </div>
+              <div class="notif-options" data-notif-options="class">
+                <span class="notif-options-label">提醒时机</span>
+                <div class="seg-control" role="group" aria-label="上课提醒时机">
+                  <button type="button" class="is-active" data-class-mode="break">刚下课</button>
+                  <button type="button" data-class-mode="before">课前 5 分钟</button>
+                </div>
+                <p id="class-mode-note">当天上一节课结束时提醒，适合换教室、准备下一节课。第一节或超过 30 分钟的长课间，会自动回退为提前 N 分钟。</p>
+              </div>
+              <p class="notif-extra" id="notif-extra">提前分钟数支持 1–60，默认 5；同一节课不会重复提醒，开启提醒后的第一次同步只建立基线，不补弹历史变化。</p>
+            </div>
+            <p class="demo-caption">界面示意 · 系统通知的实际样式与位置由 Windows / macOS 决定</p>
+          </div>
+
+          <div class="clock-card">
+            <div class="clock-top">
+              <span class="live-dot" aria-hidden="true"></span>
+              <span>精准校时 · 示意</span>
+              <time id="live-clock" datetime="">--:--:--</time>
+            </div>
+            <div class="clock-grid">
+              <div class="clock-cell"><span>优先授时来源</span><b>ManageBac 学校服务器</b><small>HTTP Date 响应头</small></div>
+              <div class="clock-cell"><span>相对本机偏差</span><b class="mono">+0.24 s</b><small>示意数值 · 取往返中点</small></div>
+            </div>
+            <div class="clock-chain" aria-label="校时回退顺序">
+              <span class="chain-node is-primary">学校服务器</span><i>→</i>
+              <span class="chain-node">timeapi.io</span><i>→</i>
+              <span class="chain-node">worldtimeapi</span><i>→</i>
+              <span class="chain-node">淘宝授时</span><i>→</i>
+              <span class="chain-node">本机时钟</span>
+            </div>
+            <div class="clock-meta">
+              <span>下次自动校准<b>6 小时后</b></span>
+              <span>本机时区<b id="local-tz">—</b></span>
+            </div>
+            <p class="clock-foot">每 6 小时自动校准，也可在「智能课表 → 🔔 提醒设置」中点击「立即校时」。课表时间按设备本地时区解析，请确保电脑时区与学校所在地一致。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Architecture & Privacy ============ -->
+    <section class="section architecture" id="architecture">
+      <div class="container">
+        <header class="section-head center" data-reveal>
+          <div class="section-label"><span>04</span> 架构与隐私</div>
+          <h2>零服务器优先，<br />数据只经过你。</h2>
+          <p>没有云端账号，没有第三方统计 SDK。默认模式下，从采集到展示全部发生在你的浏览器里；需要本地文件镜像时，再加一层只监听回环地址的本地服务。</p>
+        </header>
+
+        <div class="arch-grid">
+          <article class="arch-card is-featured" data-reveal>
+            <div class="arch-card-head">
+              <span class="arch-badge">默认推荐</span>
+              <h3>零服务器 · 纯扩展模式</h3>
+              <p>下载即用，不需要 Node.js，不需要保持命令行窗口打开。</p>
+            </div>
+            <div class="flow">
+              <div class="flow-node"><span class="flow-ico">MB</span><b>ManageBac 页面</b><small>已登录学生端</small></div>
+              <span class="flow-arrow" aria-hidden="true">→</span>
+              <div class="flow-node"><span class="flow-ico"><img src="assets/favicon.svg" alt="" /></span><b>Collector</b><small>采集 + 后台补全</small></div>
+              <span class="flow-arrow" aria-hidden="true">→</span>
+              <div class="flow-node"><span class="flow-ico">DB</span><b>chrome.storage.<wbr>local</b><small>本机浏览器</small></div>
+              <span class="flow-arrow" aria-hidden="true">→</span>
+              <div class="flow-node is-accent"><span class="flow-ico">M+</span><b>内置离线工作台</b><small>扩展页面</small></div>
+            </div>
+            <ul class="arch-list">
+              <li>课程、成绩、作业、课表与消息摘要全部保存在本机浏览器。</li>
+              <li>支持 JSON 备份导出与导入，换设备可迁移。</li>
+              <li>本地服务只是旁路镜像，离线或超时会被静默忽略。</li>
+            </ul>
+          </article>
+
+          <article class="arch-card" data-reveal style="--reveal-delay:90ms">
+            <div class="arch-card-head">
+              <span class="arch-badge alt">可选</span>
+              <h3>扩展 + 本地服务模式</h3>
+              <p>需要 Node.js ≥ 20，全程零第三方 npm 依赖。</p>
+            </div>
+            <div class="flow compact">
+              <div class="flow-node"><b>扩展存储</b><small>主数据</small></div>
+              <span class="flow-arrow" aria-hidden="true">⇄</span>
+              <div class="flow-node"><b>127.0.0.1:4321</b><small>SSE 实时通道</small></div>
+              <span class="flow-arrow" aria-hidden="true">⇄</span>
+              <div class="flow-node"><b>data/db.json</b><small>本地文件镜像</small></div>
+            </div>
+            <ul class="arch-list">
+              <li>仅监听回环地址 <code>127.0.0.1</code>，不对局域网或公网暴露。</li>
+              <li><code>start-windows.bat</code> / <code>start-macos.command</code> 一键启动。</li>
+              <li>可选 <code>npm run autostart:install</code> 配置开机自启动。</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="privacy-strip" data-reveal>
+          <div class="privacy-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4.5 6v5.5c0 4.6 3 7.7 7.5 9.5 4.5-1.8 7.5-4.9 7.5-9.5V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg>
+            <div><b>不上传第三方</b><span>没有云端账号，也没有埋点或统计 SDK。</span></div>
+          </div>
+          <div class="privacy-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <div><b>校时请求不带 Cookie</b><span>只读取学校服务器或公开授时接口的时间。</span></div>
+          </div>
+          <div class="privacy-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="16" r="3"/></svg>
+            <div><b>DOM 诊断自动脱敏</b><span>仅保留结构标签、类名与路由模板。</span></div>
+          </div>
+          <div class="privacy-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16"/></svg>
+            <div><b>开源可审计</b><span>MIT License，源码、文档与测试全部公开。</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Install ============ -->
+    <section class="section install" id="install">
+      <div class="container">
+        <header class="section-head" data-reveal>
+          <div class="section-label"><span>05</span> 立即上手</div>
+          <div class="section-head-row">
+            <h2>三分钟，把工作台<br />装进浏览器。</h2>
+            <p>纯扩展版完全不需要 Node.js。下载、解压、加载已解压的扩展程序，然后登录 ManageBac 点一下同步——就这样。</p>
+          </div>
+        </header>
+
+        <div class="install-grid">
+          <ol class="install-steps">
+            <li data-reveal>
+              <span class="step-num">01</span>
+              <div>
+                <h3>下载并解压</h3>
+                <p>下载纯扩展版 ZIP 并解压到固定目录（Windows 如 <code>D:\ManageBacPlus-Extension</code>，macOS 如 <code>~/Projects/managebac-plus-extension</code>）。解压后根目录应直接看到 <code>manifest.json</code>。</p>
+              </div>
+            </li>
+            <li data-reveal style="--reveal-delay:70ms">
+              <span class="step-num">02</span>
+              <div>
+                <h3>加载到 Chrome / Edge</h3>
+                <p>打开 <code>chrome://extensions</code> 或 <code>edge://extensions</code>，开启右上角「开发者模式」→ 点击「加载已解压的扩展程序」→ 选择包含 <code>manifest.json</code> 的目录。</p>
+              </div>
+            </li>
+            <li data-reveal style="--reveal-delay:140ms">
+              <span class="step-num">03</span>
+              <div>
+                <h3>登录 ManageBac 并同步</h3>
+                <p>登录学校 ManageBac 学生端，点击工具栏中的 <strong>ManageBac+ Collector</strong> →「同步全部课程和课表」→「打开工作台」。数据只保存在本机，可随时导出 JSON 备份。</p>
+              </div>
+            </li>
+          </ol>
+
+          <div class="download-cards">
+            <article class="dl-card primary" data-reveal>
+              <div class="dl-head"><span class="dl-tag">推荐 · 零服务器</span><span class="dl-size">约 260 KB · 无需 Node.js</span></div>
+              <h3>纯扩展版</h3>
+              <p>完整离线工作台、消息中心、AP / A-Level / IB DP 规则配置、桌面提醒与精准校时，数据仅存本机浏览器。</p>
+              <code class="dl-file">managebac-plus-extension-0.6.1.zip</code>
+              <div class="dl-actions">
+                <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+                  下载扩展
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+                </a>
+                <a class="btn btn-outline" href="docs.html#install">安装文档</a>
+              </div>
+              <div class="dl-links">
+                <a href="downloads/INSTALL.pdf" target="_blank" rel="noopener">通用安装说明 PDF ↗</a>
+                <a href="downloads/INSTALL-WINDOWS.pdf" target="_blank" rel="noopener">Windows 指南 PDF ↗</a>
+                <a href="downloads/INSTALL-MACOS.pdf" target="_blank" rel="noopener">macOS 指南 PDF ↗</a>
+              </div>
+            </article>
+
+            <article class="dl-card" data-reveal style="--reveal-delay:90ms">
+              <div class="dl-head"><span class="dl-tag ghost">可选 · 完整包</span><span class="dl-size">约 486 KB · 需要 Node.js ≥ 20</span></div>
+              <h3>本地服务器版</h3>
+              <p>在纯扩展版基础上增加可选本地服务（仅监听 <code>127.0.0.1:4321</code>）、<code>data/db.json</code> 文件镜像、SSE 实时推送与开机自启动脚本。</p>
+              <code class="dl-file">managebac-plus-0.6.1.zip</code>
+              <div class="dl-actions">
+                <a class="btn btn-dark" href="downloads/managebac-plus-0.6.1.zip" download>
+                  下载完整包
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
+                </a>
+                <a class="btn btn-outline" href="docs.html#install-full">完整包文档</a>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ Final CTA ============ -->
+    <section class="final-cta">
+      <div class="container">
+        <div class="cta-panel" data-reveal>
+          <div class="cta-copy">
+            <span class="eyebrow">READY WHEN YOU ARE</span>
+            <h2>把时间留给学习，<br />把整理交给 ManageBac+。</h2>
+            <p>从下一次同步开始，让成绩、DDL 与消息自己排好队。开源、本地优先，随时可以带走你的数据。</p>
+            <div class="cta-actions">
+              <a class="btn btn-light" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+                下载 v0.6.1
+                <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </a>
+              <a class="btn btn-outline-light" href="docs.html">阅读完整文档</a>
+            </div>
+          </div>
+          <div class="cta-motif" aria-hidden="true">
+            <span class="cd c1"></span><span class="cd c2"></span><span class="cd c3"></span>
+          </div>
+          <div class="cta-stamp"><span>v0.6.1</span><span>MIT LICENSE</span></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============ Footer ============ -->
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-about">
+          <div class="footer-brand">
+            <img src="assets/favicon.svg" alt="" />
+            <div><b>ManageBac+</b><span>BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</span></div>
+          </div>
+          <p>由 SCP7097 与 NikiTheBear 共同制作。零服务器优先的 ManageBac 增强扩展与离线工作台，为学生自己而做，把分散的信息整理成清晰的节奏。配色灵感来自十一学校校园的红砖、朱红校门与晴空。</p>
+          <div class="footer-authors" aria-label="项目作者">
+            <span class="fa-label">Built by</span>
+            <a href="https://github.com/SCP7097" target="_blank" rel="noopener">SCP7097 <small>↗</small></a>
+            <span class="fa-amp" aria-hidden="true">&amp;&amp;</span>
+            <a href="https://github.com/NikiTheBear" target="_blank" rel="noopener">NikiTheBear <small>↗</small></a>
+          </div>
+          <div class="footer-badges"><span>Chromium MV3</span><span>Zero dependencies</span><span>Local-first</span><span>MIT</span></div>
+        </div>
+        <div class="footer-col">
+          <h4>产品</h4>
+          <a href="#features">核心功能</a>
+          <a href="#gpa-lab">GPA 实验室</a>
+          <a href="#alerts">提醒与校时</a>
+          <a href="#install">下载安装</a>
+        </div>
+        <div class="footer-col">
+          <h4>文档</h4>
+          <a href="docs.html#quickstart">快速开始</a>
+          <a href="docs.html#install">安装扩展</a>
+          <a href="docs.html#gpa-rules">GPA 与课程体系</a>
+          <a href="docs.html#faq">常见问题</a>
+        </div>
+        <div class="footer-col">
+          <h4>项目</h4>
+          <a href="docs.html#architecture">开发与架构</a>
+          <a href="docs.html#changelog">更新日志</a>
+          <a href="downloads/INSTALL.pdf" target="_blank" rel="noopener">安装说明 PDF</a>
+          <a href="https://github.com/NikiTheBear/managebac-plus" target="_blank" rel="noopener">GitHub 源码 ↗</a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <p>ManageBac+ 是独立开源项目，与 ManageBac / Faria Education Group 及北京十一学校官方无关。ManageBac 为其各自权利人的商标。站内界面与数值均为示例数据。<br />© 2026 SCP7097 &amp;&amp; NikiTheBear · Released under the MIT License.</p>
+        <div class="footer-meta">BUILT BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</div>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ============ Search modal ============ -->
+  <div class="search-modal" id="search-modal" hidden>
+    <div class="search-backdrop" data-search-close></div>
+    <div class="search-dialog" role="dialog" aria-modal="true" aria-label="搜索文档">
+      <div class="search-input-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg>
+        <input id="search-input" type="text" placeholder="搜索功能、GPA 规则、安装步骤…" autocomplete="off" spellcheck="false" aria-label="搜索关键词" />
+        <kbd>ESC</kbd>
+      </div>
+      <div class="search-results" id="search-results" role="listbox"></div>
+      <div class="search-foot"><span><kbd>↑</kbd><kbd>↓</kbd> 选择</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span></div>
+    </div>
+  </div>
+
+  <script src="assets/app.js" defer></script>
+</body>
+</html>

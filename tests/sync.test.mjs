@@ -410,7 +410,8 @@ test('长耗时同步按启动时间计算周期，自动冷却时手动同步�
     storage: { local: { async get() { return { ...cfg }; }, async set(patch) { Object.assign(cfg, patch); } } },
     alarms: {
       async get() { return { periodInMinutes: 1 }; },
-      async create() { resets++; }, async clear() { resets++; },
+      async create(name) { if (name === 'mbp_auto_sync') resets++; },
+      async clear(name) { if (name === 'mbp_auto_sync') resets++; },
     },
     tabs: {
       async query() { return [{ id: 1, url: location.href }]; },
