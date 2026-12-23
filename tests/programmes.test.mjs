@@ -5,8 +5,8 @@ import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
 import { getProfileById, GPA_RULE_TEMPLATES } from '../profiles/index.js';
-import { LocalStore } from '../server/store.mjs';
-import { createAppServer } from '../server/index.mjs';
+import { dispatchApiRequest } from '../shared/store-core.js';
+import { FileBackedStore } from './test-store.mjs';
 import { evaluateCourse, evaluatePortfolio } from '../shared/grading.js';
 import { taskCollections, taskKind } from '../shared/tasks.js';
 
@@ -122,7 +122,7 @@ test('A-Level A*–U, percentage fallback, track weights and per-course override
 
 test('Programme changes reclassify cached CNCC placeholders, preserve overrides and survive a partial sync and restart', t => {
   const dir = tempDir(t);
-  const store = new LocalStore(dir);
+  const store = new FileBackedStore(dir);
   store.ingestSync({ courses: [
     { id: '11', name: 'Chemistry', track: 'cncc', overallLetter: '6' },
     { id: '12', name: 'Mathematics', rawName: 'Mathematics HL - IB11MA01', track: 'cncc', overallLetter: '7' },
@@ -134,7 +134,7 @@ test('Programme changes reclassify cached CNCC placeholders, preserve overrides 
   assert.deepEqual(store.db.dataset.courses.map(c => c.track), ['ib_dp', 'ib_hl', 'cncc']);
   assert.equal(store.db.snapshots.at(-1).unweightedGpa, 6);
   store.ingestSync({ courses: [{ id: '11', name: 'Chemistry', track: 'cncc', overallLetter: '', overallPercent: null }] });
-  const reloaded = new LocalStore(dir);
+  const reloaded = new FileBackedStore(dir);
   assert.equal(reloaded.db.settings.profileId, ib.id);
   assert.deepEqual(Object.keys(reloaded.getGpaRules().tracks), ['ib_hl', 'ib_sl', 'ib_dp', 'ib_core']);
   assert.equal(reloaded.db.dataset.courses[0].overallLetter, '6');
@@ -150,7 +150,7 @@ test('Programme changes reclassify cached CNCC placeholders, preserve overrides 
 
 test('Changing scales keeps yesterday’s points intact and a fresh grade supersedes a stale percentage', t => {
   const dir = tempDir(t);
-  const store = new LocalStore(dir);
+  const store = new FileBackedStore(dir);
   store.ingestSync({ courses: [{ id: '20', name: 'Economics', overallPercent: 84 }] });
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -163,7 +163,7 @@ test('Changing scales keeps yesterday’s points intact and a fresh grade supers
   assert.equal(snapshots[1].profileId, ib.id);
   assert.equal(snapshots[1].unweightedGpa, 6);
   store.ingestSync({ courses: [{ id: '20', overallGrade: 5 }] });
-  const reloaded = new LocalStore(dir);
+  const reloaded = new FileBackedStore(dir);
   assert.equal(reloaded.db.dataset.courses[0].overallPercent, null);
   assert.equal(reloaded.db.snapshots.at(-1).unweightedGpa, 5);
   assert.deepEqual(reloaded.db.snapshots.at(-1).coursePercents, {});
@@ -172,18 +172,20 @@ test('Changing scales keeps yesterday’s points intact and a fresh grade supers
   assert.equal(reloaded.db.snapshots.at(-1).unweightedGpa, 7);
 });
 
-test('Saving a programme and per-course corrections updates the popup and dashboard in one request', async t => {
-  const server = createAppServer({ dataDir: tempDir(t) });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
-  const send = (route, method, body) => fetch('http://127.0.0.1:' + server.address().port + '/api/' + route,
-    { method, body: JSON.stringify(body) });
-  await send('sync', 'POST', { courses: [{ id: '1', name: 'History HL' }] });
-  const saved = await send('settings', 'PATCH', { gpaRules: ib.defaultGpaRules, courseOverrides: { 1: { gradeLabel: '7' } } });
-  assert.equal((await saved.json()).settings.gpaRulesCompleted, true);
-  assert.equal((await (await send('health')).json()).unweightedGpa, 7);
-  assert.equal((await send('settings', 'PATCH', { profileId: 'myp-criteria' })).status, 400);
-  const state = await (await send('state')).json();
+test('Saving a programme and per-course corrections updates the popup and dashboard in one request', t => {
+  const store = new FileBackedStore(tempDir(t));
+  const send = (route, method = 'GET', body = {}) => dispatchApiRequest(store, {
+    method,
+    pathname: '/api/' + route,
+    body,
+    version: '0.6.2',
+  });
+  send('sync', 'POST', { courses: [{ id: '1', name: 'History HL' }] });
+  const saved = send('settings', 'PATCH', { gpaRules: ib.defaultGpaRules, courseOverrides: { 1: { gradeLabel: '7' } } });
+  assert.equal(saved.data.settings.gpaRulesCompleted, true);
+  assert.equal(send('health').data.unweightedGpa, 7);
+  assert.equal(send('settings', 'PATCH', { profileId: 'myp-criteria' }).status, 400);
+  const state = send('state').data;
   assert.equal(state.settings.profileId, ib.id);
   assert.equal(state.dataset.courses[0].track, 'ib_hl');
   assert.equal(state.snapshots.at(-1).weightedGpa, 7);

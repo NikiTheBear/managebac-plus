@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { LocalStore } from '../server/store.mjs';
+import { FileBackedStore } from './test-store.mjs';
 import { classifyTaskBucket } from '../shared/diff.js';
 import { evaluatePortfolio } from '../shared/grading.js';
 import { buildWeekTimetable, resolveClassNow, summarizeAttendance } from '../shared/schedule.js';
@@ -12,7 +12,7 @@ import { buildWeekTimetable, resolveClassNow, summarizeAttendance } from '../sha
 function temporaryStore(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-sync-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return new LocalStore(dir);
+  return new FileBackedStore(dir);
 }
 
 const origin = 'https://demo.managebac.cn';
@@ -176,7 +176,7 @@ test('重启修复旧版误标，保留体育、自习和手动 GPA 选择', (t)
   }));
   store.db.settings.courseOverrides = { 4: { includeInGpa: false }, 3: { includeInGpa: true } };
   store.save();
-  const db = new LocalStore(store.dataDir).db;
+  const db = new FileBackedStore(store.dataDir).db;
   assert.deepEqual(db.dataset.courses.filter((c) => c.nonAcademic).map((c) => c.name), ['Grade 10 SS']);
   const portfolio = evaluatePortfolio(db.dataset.courses, db.settings);
   assert.deepEqual(portfolio.results.map((r) => r.includeInGpa), [true, true, false, true, false]);
@@ -263,7 +263,7 @@ test('过去的课节剔除考勤标记和邮箱，教室不会被拼进教师�
   assert.equal(healed[0].room, '');
   assert.equal(healed[1].teacher, 'Demo');
   assert.equal(healed[1].room, '301B');
-  assert.deepEqual(new LocalStore(store.dataDir).db.dataset.timetable.datedEvents, healed);
+  assert.deepEqual(new FileBackedStore(store.dataDir).db.dataset.timetable.datedEvents, healed);
 });
 
 test('周表覆盖范围按日期合并，首页局部结果、空响应和无效 ICS 不能冲掉完整课表', (t) => {

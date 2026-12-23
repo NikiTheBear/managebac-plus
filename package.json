@@ -1,15 +1,11 @@
 {
   "name": "managebac-plus",
-  "version": "0.6.1",
-  "description": "ManageBac+ — Modular browser collector extension + dedicated local web dashboard with multi-profile support (BNDS AP New UI first).",
+  "version": "0.6.2",
+  "description": "ManageBac+ — Standalone zero-server Chrome/Edge extension workbench for AP, A-Level, and IB DP.",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "start": "node scripts/start.mjs",
     "pack": "node scripts/pack.mjs",
-    "autostart:install": "node scripts/autostart.mjs install",
-    "autostart:uninstall": "node scripts/autostart.mjs uninstall",
-    "autostart:status": "node scripts/autostart.mjs status",
     "test": "node --test tests/*.test.mjs",
     "check": "node scripts/build.mjs && node --test tests/*.test.mjs"
   },

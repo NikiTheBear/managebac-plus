@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { createAppServer } from '../server/index.mjs';
-import { LocalStore } from '../server/store.mjs';
+import { dispatchApiRequest } from '../shared/store-core.js';
+import { FileBackedStore } from './test-store.mjs';
 import { buildInbox, filterInbox, mergeMessages, schoolLink } from '../shared/inbox.js';
 import { diffSnapshots, classifyTaskBucket, parseDueMs } from '../shared/diff.js';
 import { TRACK_LABELS, courseTrack } from '../shared/courses.js';
@@ -49,7 +49,7 @@ test('原站列表按链接去重，清理参数，只保留本校和已选课�
 
 test('滚动同步和本地服务重启保留已读、收藏、站内消息和历史评语', t => {
   const dir = tempDir(t);
-  const store = new LocalStore(dir);
+  const store = new FileBackedStore(dir);
   store.loadSamplePreview();
   const task = { id: 't1', courseId: '2', title: '测验', teacherComment: '核对有效数字', status: 'graded' };
   store.ingestSync({ schoolOrigin: origin, courses, tasks: [task], messages: [notice, pm, post] });
@@ -62,7 +62,7 @@ test('滚动同步和本地服务重启保留已读、收藏、站内消息和�
   store.updateInbox([comment.id], { read: false, starred: true });
   store.ingestSync({ schoolOrigin: origin, messages: [notice] });
   store.ingestSync({ schoolOrigin: origin, tasks: [task], messages: [] });
-  const restarted = new LocalStore(dir);
+  const restarted = new FileBackedStore(dir);
   const items = buildInbox(restarted.getState());
   assert.equal(items.length, 4);
   assert.equal(filterInbox(items, { mode: 'starred' }).length, 2);
@@ -87,26 +87,24 @@ test('同一天的截止时间调整保留时分，避免前后显示同一日�
   assert.equal(revisions[0].detail, '2026-09-10 10:00 → 2026-09-10 11:30');
 });
 
-test('消息 API 只更改指定 ID，错误请求和旧的成绩页操作不影响其他消息', async t => {
-  const server = createAppServer({ dataDir: tempDir(t) });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
-  const request = async (route, body, method = body ? 'POST' : 'GET') => {
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${route}`, {
-      method, body: body ? JSON.stringify(body) : undefined, headers: { 'Content-Type': 'application/json' },
-    });
-    return response.json();
-  };
-  await request('sync', { schoolOrigin: origin, courses, messages: [notice, { ...pm, unread: true }] });
-  const items = buildInbox(await request('state'));
-  assert.equal((await request('health')).unreadCount, 2);
-  assert.equal((await request('inbox', { read: true }, 'PATCH')).ok, false);
-  assert.equal((await request('inbox', { ids: [], read: true }, 'PATCH')).ok, false);
-  await request('events/read', {});
-  assert.equal((await request('health')).unreadCount, 2);
-  await request('inbox', { ids: [items[0].id], read: true, starred: true }, 'PATCH');
-  assert.equal((await request('health')).unreadCount, 1);
-  assert.equal(filterInbox(buildInbox(await request('state')), { mode: 'starred' })[0].id, items[0].id);
+test('消息 API 只更改指定 ID，错误请求和旧的成绩页操作不影响其他消息', t => {
+  const store = new FileBackedStore(tempDir(t));
+  const request = (route, body, method = body ? 'POST' : 'GET') => dispatchApiRequest(store, {
+    method,
+    pathname: `/api/${route}`,
+    body: body || {},
+    version: '0.6.2',
+  }).data;
+  request('sync', { schoolOrigin: origin, courses, messages: [notice, { ...pm, unread: true }] });
+  const items = buildInbox(request('state'));
+  assert.equal(request('health').unreadCount, 2);
+  assert.equal(request('inbox', { read: true }, 'PATCH').ok, false);
+  assert.equal(request('inbox', { ids: [], read: true }, 'PATCH').ok, false);
+  request('events/read', {});
+  assert.equal(request('health').unreadCount, 2);
+  request('inbox', { ids: [items[0].id], read: true, starred: true }, 'PATCH');
+  assert.equal(request('health').unreadCount, 1);
+  assert.equal(filterInbox(buildInbox(request('state')), { mode: 'starred' })[0].id, items[0].id);
 });
 
 function collector(context = {}) {
@@ -180,7 +178,7 @@ test('科目卡片进入可刷新的独立路由，不在总览重复展示单�
   const api = {};
   const dataset = createSamplePreviewDataset();
   dataset.courses.push({ id: 'a/b 中文', name: '未知 <课程>', categories: [] });
-  const state = { dataset, settings: new LocalStore(tempDir(t)).db.settings, simulations: {}, events: [] };
+  const state = { dataset, settings: new FileBackedStore(tempDir(t)).db.settings, simulations: {}, events: [] };
   vm.runInNewContext(`${src.slice(src.indexOf('let appState'), src.indexOf('function render()'))}
     appState = state;
     harness.render = (hash) => {

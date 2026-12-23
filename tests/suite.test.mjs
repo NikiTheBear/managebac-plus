@@ -24,11 +24,9 @@ import { classifyTaskBucket, diffSnapshots, isNotAssessed } from '../shared/diff
 import { buildWeekTimetable, parseRichTimetableSlot, resolveClassNow } from '../shared/schedule.js';
 import { exportTasksToIcs, parseIcsToTimetable } from '../shared/ical.js';
 import { createSamplePreviewDataset } from '../shared/sample-data.js';
-import { createAppServer } from '../server/index.mjs';
-import { LocalStore, toLocalDayKey } from '../server/store.mjs';
+import { FileBackedStore, createApiCaller, toLocalDayKey } from './test-store.mjs';
 import { StoreCore, createDefaultDb, dispatchApiRequest, normalizeGpaRules } from '../shared/store-core.js';
 import { buildTaskGradeHistory } from '../shared/trends.js';
-import { buildLaunchdPlist, buildWindowsStartupVbs, isMacTccProtectedDir } from '../scripts/autostart.mjs';
 
 test('BNDS profile classifies AP / PreAP / DD / CNCC / PE accurately', () => {
   const chem = BNDS_AP_NEWUI_PROFILE.classifyCourse('AP AP Chemistry 10 - AP00CHE01 (Grade 10)');
@@ -576,58 +574,38 @@ test('Collector parser handles non-table flex/grid Task Category Averages with s
   assert.equal(parsed.categories[2].average, null);
 });
 
-test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SSE stream, sample->live', async () => {
+test('FileBackedStore & dispatchApiRequest v0.3.0: health, gpa-rules GET/PUT, syncReport, sample->live', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-test-'));
-  const server = createAppServer({ dataDir: tmpDir });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const { port } = server.address();
-  const base = `http://127.0.0.1:${port}`;
-
-  const sseAbort = new AbortController();
-  let sseText = '';
-  const ssePromise = (async () => {
-    const resp = await fetch(`${base}/api/stream`, { signal: sseAbort.signal });
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      sseText += decoder.decode(value, { stream: true });
-      if (sseText.includes('"reason":"sync"')) break;
-    }
-  })().catch(() => {});
+  const store = new FileBackedStore(tmpDir);
+  const api = createApiCaller(store);
 
   try {
-    await new Promise((r) => setTimeout(r, 80));
-
-    const h = await (await fetch(`${base}/api/health`)).json();
+    const h = api('health').data;
     assert.equal(h.ok, true);
     assert.equal(h.version, JSON.parse(fs.readFileSync('extension/manifest.json', 'utf8')).version);
     assert.equal(h.source, 'empty');
 
-    const initSt = await (await fetch(`${base}/api/state`)).json();
+    const initSt = api('state').data;
     assert.equal(initSt.settings.gpaRulesCompleted, false);
 
-    const putBlank = await (await fetch(`${base}/api/gpa-rules`, {
+    const putBlank = api('gpa-rules', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(GPA_RULE_TEMPLATES.blank_custom),
-    })).json();
+      body: GPA_RULE_TEMPLATES.blank_custom,
+    }).data;
     assert.equal(putBlank.ok, true);
-    const rulesNow = await (await fetch(`${base}/api/gpa-rules`)).json();
+    const rulesNow = api('gpa-rules').data;
     assert.equal(rulesNow.gpaRules.bands[0].minPercent, null);
-    const afterBlankSt = await (await fetch(`${base}/api/state`)).json();
+    const afterBlankSt = api('state').data;
     assert.equal(afterBlankSt.settings.gpaRulesCompleted, false);
 
-    await fetch(`${base}/api/gpa-rules`, {
+    api('gpa-rules', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(GPA_RULE_TEMPLATES.bnds_ref_43),
+      body: GPA_RULE_TEMPLATES.bnds_ref_43,
     });
-    const afterValidSt = await (await fetch(`${base}/api/state`)).json();
+    const afterValidSt = api('state').data;
     assert.equal(afterValidSt.settings.gpaRulesCompleted, true);
 
-    await fetch(`${base}/api/sample`, { method: 'POST' });
+    api('sample', { method: 'POST' });
     const payload = {
       ...createSamplePreviewDataset(),
       syncReport: {
@@ -641,16 +619,13 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
         warnings: [],
       },
     };
-    const syncRes = await (await fetch(`${base}/api/sync`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })).json();
-    assert.equal(syncRes.ok, true);
-    assert.equal(syncRes.courseCount, 9);
-    assert.equal(syncRes.newEventsCount, 0);
+    const syncRes = api('sync', { method: 'POST', body: payload });
+    assert.equal(syncRes.eventReason, 'sync');
+    assert.equal(syncRes.data.ok, true);
+    assert.equal(syncRes.data.courseCount, 9);
+    assert.equal(syncRes.data.newEventsCount, 0);
 
-    const st = await (await fetch(`${base}/api/state`)).json();
+    const st = api('state').data;
     assert.equal(st.dataset.source, 'live');
     assert.equal(st.settings.theme, 'light');
     assert.equal(st.snapshots.length, 1);
@@ -663,14 +638,9 @@ test('LocalStore & HTTP server v0.3.0: health, gpa-rules GET/PUT, syncReport, SS
     const uiPos = appJsSrc.indexOf('const ui =');
     assert.ok(tabMetaPos > 0 && uiPos > 0 && tabMetaPos < uiPos, 'TAB_META must be declared before ui to avoid TDZ ReferenceError');
 
-    await Promise.race([ssePromise, new Promise((r) => setTimeout(r, 500))]);
-    assert.ok(sseText.includes('event: state_updated'), 'SSE should emit state_updated');
-
-    const ics = await (await fetch(`${base}/api/export.ics`)).text();
-    assert.ok(ics.includes('BEGIN:VCALENDAR'));
+    const ics = api('export.ics').data;
+    assert.ok(ics.icsText.includes('BEGIN:VCALENDAR'));
   } finally {
-    sseAbort.abort();
-    server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -788,7 +758,7 @@ test('v0.4.0 parser: spaceless Dec21/Sep30 badges, skips Submit Coursework, keep
   assert.equal(toLocalDayKey(tasks[0].dueDate), '2026-12-25');
 });
 
-test('v0.4.0 LocalStore: daily snapshot dedupe, unweighted unification & self-healing', () => {
+test('v0.4.0 FileBackedStore: daily snapshot dedupe, unweighted unification & self-healing', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-heal-'));
   const dbPath = path.join(tmpDir, 'db.json');
   try {
@@ -887,7 +857,7 @@ test('v0.4.0 LocalStore: daily snapshot dedupe, unweighted unification & self-he
     };
     fs.writeFileSync(dbPath, JSON.stringify(dirtyDb, null, 2));
 
-    const store = new LocalStore(tmpDir);
+    const store = new FileBackedStore(tmpDir);
     const st = store.getState();
 
     // Daily snapshot dedupe + unweighted unification
@@ -989,34 +959,15 @@ test('v0.5.0 iCal rotating timetable parser, resolveClassNow tomorrow & buildWee
   assert.equal(week1.days[0].dayLabel, 'Day 5');
 });
 
-test('v0.5.0 HTTP timetable endpoints: POST /api/timetable/import-ics & PUT /api/timetable emit SSE', async () => {
+test('v0.5.0 timetable API endpoints: POST /api/timetable/import-ics & PUT /api/timetable emit eventReason', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-tt-api-'));
-  const server = createAppServer({ dataDir: tmpDir });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const { port } = server.address();
-  const base = `http://127.0.0.1:${port}`;
-
-  const sseAbort = new AbortController();
-  let sseText = '';
-  const ssePromise = (async () => {
-    const resp = await fetch(`${base}/api/stream`, { signal: sseAbort.signal });
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      sseText += decoder.decode(value, { stream: true });
-      if (sseText.includes('"reason":"timetable_edit"')) break;
-    }
-  })().catch(() => {});
+  const store = new FileBackedStore(tmpDir);
+  const api = createApiCaller(store);
 
   try {
-    await new Promise((r) => setTimeout(r, 60));
-
-    const badImport = await fetch(`${base}/api/timetable/import-ics`, {
+    const badImport = api('timetable/import-ics', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ icsText: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' }),
+      body: { icsText: 'BEGIN:VCALENDAR\r\nEND:VCALENDAR' },
     });
     assert.equal(badImport.status, 400);
 
@@ -1031,38 +982,32 @@ test('v0.5.0 HTTP timetable endpoints: POST /api/timetable/import-ics & PUT /api
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-    const goodImport = await (await fetch(`${base}/api/timetable/import-ics`, {
+    const goodImport = api('timetable/import-ics', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ icsText: sampleIcs }),
-    })).json();
-    assert.equal(goodImport.ok, true);
-    assert.equal(goodImport.timetable.datedEvents.length, 1);
+      body: { icsText: sampleIcs },
+    });
+    assert.equal(goodImport.eventReason, 'timetable_import');
+    assert.equal(goodImport.data.ok, true);
+    assert.equal(goodImport.data.timetable.datedEvents.length, 1);
 
-    const manualRes = await (await fetch(`${base}/api/timetable`, {
+    const manualRes = api('timetable', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      body: {
         mode: 'weekly',
         slots: [
           { weekday: 1, period: '1', start: '08:00', end: '09:20', courseName: 'AP Physics I', room: 'Room 401' },
         ],
-      }),
-    })).json();
-    assert.equal(manualRes.ok, true);
-    assert.equal(manualRes.timetable.source, 'manual');
-    assert.equal(manualRes.timetable.slots.length, 1);
+      },
+    });
+    assert.equal(manualRes.eventReason, 'timetable_edit');
+    assert.equal(manualRes.data.ok, true);
+    assert.equal(manualRes.data.timetable.source, 'manual');
+    assert.equal(manualRes.data.timetable.slots.length, 1);
 
-    const st = await (await fetch(`${base}/api/state`)).json();
+    const st = api('state').data;
     assert.equal(st.dataset.timetable.source, 'manual');
     assert.equal(st.dataset.timetable.slots[0].room, 'Room 401');
-
-    await Promise.race([ssePromise, new Promise((r) => setTimeout(r, 500))]);
-    assert.ok(sseText.includes('"reason":"timetable_import"'));
-    assert.ok(sseText.includes('"reason":"timetable_edit"'));
   } finally {
-    sseAbort.abort();
-    server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -1193,7 +1138,7 @@ test('v0.5.0 parser: cross-matches courseCategories weight, detects dropbox, res
   assert.equal(past.categoryWeight, 30);
 });
 
-test('v0.5.0 LocalStore: heals stale (>7d) past unassessed tasks to submitted & preserves future upcoming', () => {
+test('v0.5.0 FileBackedStore: heals stale (>7d) past unassessed tasks to submitted & preserves future upcoming', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-stale-'));
   const dbPath = path.join(tmpDir, 'db.json');
   try {
@@ -1252,7 +1197,7 @@ test('v0.5.0 LocalStore: heals stale (>7d) past unassessed tasks to submitted & 
     };
     fs.writeFileSync(dbPath, JSON.stringify(db, null, 2));
 
-    const store = new LocalStore(tmpDir);
+    const store = new FileBackedStore(tmpDir);
     const st = store.getState();
     const oldTask = st.dataset.tasks.find((t) => t.id === 'old1');
     const futTask = st.dataset.tasks.find((t) => t.id === 'fut1');
@@ -1343,7 +1288,7 @@ test('v0.5.1 anti-calendar: parseTimetable rejects mini-calendar table and retur
   assert.deepEqual(parsed.datedEvents, []);
 });
 
-test('v0.5.1 LocalStore: healDbInPlace purges numeric mini-calendar timetable slots while keeping valid slots', () => {
+test('v0.5.1 FileBackedStore: healDbInPlace purges numeric mini-calendar timetable slots while keeping valid slots', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-tt-heal-'));
   const dbPath = path.join(tmpDir, 'db.json');
   try {
@@ -1381,7 +1326,7 @@ test('v0.5.1 LocalStore: healDbInPlace purges numeric mini-calendar timetable sl
     };
     fs.writeFileSync(dbPath, JSON.stringify(db, null, 2));
 
-    const store = new LocalStore(tmpDir);
+    const store = new FileBackedStore(tmpDir);
     const st = store.getState();
     assert.equal(st.dataset.timetable.slots.length, 1);
     assert.equal(st.dataset.timetable.slots[0].courseName, 'AP Chemistry 10');
@@ -1448,7 +1393,7 @@ test('v0.5.2 parseRichTimetableSlot: parses 12h AM/PM, strips email & stray digi
   assert.equal(s4.period, '');
 });
 
-test('v0.5.2 LocalStore: upgrades legacy guessed BNDS bellSchedule and heals raw AM/PM timetable blobs', () => {
+test('v0.5.2 FileBackedStore: upgrades legacy guessed BNDS bellSchedule and heals raw AM/PM timetable blobs', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-ampm-heal-'));
   const dbPath = path.join(tmpDir, 'db.json');
   try {
@@ -1510,7 +1455,7 @@ test('v0.5.2 LocalStore: upgrades legacy guessed BNDS bellSchedule and heals raw
     };
     fs.writeFileSync(dbPath, JSON.stringify(db, null, 2));
 
-    const store = new LocalStore(tmpDir);
+    const store = new FileBackedStore(tmpDir);
     const st = store.getState();
     assert.equal(st.settings.bellSchedule[2].start, '09:50');
     assert.equal(st.settings.bellSchedule[4].start, '12:35');
@@ -1529,42 +1474,36 @@ test('v0.5.2 LocalStore: upgrades legacy guessed BNDS bellSchedule and heals raw
   }
 });
 
-test('homeRecentHours setting defaults to 24, persists, clamps 1..720 & Home tab wiring', async () => {
+test('homeRecentHours setting defaults to 24, persists, clamps 1..720 & Home tab wiring', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-home-hours-'));
-  const server = createAppServer({ dataDir: tmpDir });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const { port } = server.address();
-  const base = `http://127.0.0.1:${port}`;
+  const store = new FileBackedStore(tmpDir);
+  const api = createApiCaller(store);
   try {
-    const initial = await (await fetch(`${base}/api/state`)).json();
+    const initial = api('state').data;
     assert.equal(initial.settings.homeRecentHours, 24);
 
-    const patchRes = async (body) => (await fetch(`${base}/api/settings`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })).json();
+    const patchRes = (body) => api('settings', { method: 'PATCH', body }).data;
 
-    const p48 = await patchRes({ homeRecentHours: 48 });
+    const p48 = patchRes({ homeRecentHours: 48 });
     assert.equal(p48.ok, true);
     assert.equal(p48.settings.homeRecentHours, 48);
 
-    const st48 = await (await fetch(`${base}/api/state`)).json();
+    const st48 = api('state').data;
     assert.equal(st48.settings.homeRecentHours, 48);
 
-    const reloaded = new LocalStore(tmpDir);
+    const reloaded = new FileBackedStore(tmpDir);
     assert.equal(reloaded.getState().settings.homeRecentHours, 48);
 
-    const pLow = await patchRes({ homeRecentHours: 0 });
+    const pLow = patchRes({ homeRecentHours: 0 });
     assert.equal(pLow.settings.homeRecentHours, 1);
 
-    const pHigh = await patchRes({ homeRecentHours: 9999 });
+    const pHigh = patchRes({ homeRecentHours: 9999 });
     assert.equal(pHigh.settings.homeRecentHours, 720);
 
-    const pBad = await patchRes({ homeRecentHours: 'abc' });
+    const pBad = patchRes({ homeRecentHours: 'abc' });
     assert.equal(pBad.settings.homeRecentHours, 720);
 
-    const pEmpty = await patchRes({ homeRecentHours: '' });
+    const pEmpty = patchRes({ homeRecentHours: '' });
     assert.equal(pEmpty.settings.homeRecentHours, 720);
 
     // Self-healing idempotency for legacy DB missing homeRecentHours
@@ -1576,12 +1515,12 @@ test('homeRecentHours setting defaults to 24, persists, clamps 1..720 & Home tab
         settings: { theme: 'light', gpaRulesCompleted: true, gpaRules: structuredClone(GPA_RULE_TEMPLATES.bnds_ref_43) },
         dataset: { source: 'empty', courses: [], tasks: [], timetable: { mode: 'weekly', source: '', updatedAt: null, slots: [], datedEvents: [] } },
       }));
-      const h1 = new LocalStore(healDir);
+      const h1 = new FileBackedStore(healDir);
       assert.equal(h1.getState().settings.homeRecentHours, 24);
       const savedOnce = JSON.parse(fs.readFileSync(healDbPath, 'utf8'));
       assert.equal(savedOnce.settings.homeRecentHours, 24);
       const mtimeBefore = fs.statSync(healDbPath).mtimeMs;
-      const h2 = new LocalStore(healDir);
+      const h2 = new FileBackedStore(healDir);
       assert.equal(h2.getState().settings.homeRecentHours, 24);
       assert.equal(fs.statSync(healDbPath).mtimeMs, mtimeBefore);
     } finally {
@@ -1600,12 +1539,11 @@ test('homeRecentHours setting defaults to 24, persists, clamps 1..720 & Home tab
     const tabMetaBlock = appJs.slice(tabMetaIdx, uiIdx);
     assert.match(tabMetaBlock, /\bhome\s*:/, 'TAB_META should contain home:');
   } finally {
-    server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('v0.6.1 StoreCore & dispatchApiRequest: inbox, health, profile validation & backup import', () => {
+test('v0.6.2 StoreCore & dispatchApiRequest: inbox, health, profile validation & backup import', () => {
   let saves = 0;
   const core = new StoreCore({ onSave: () => { saves += 1; } });
 
@@ -1630,15 +1568,16 @@ test('v0.6.1 StoreCore & dispatchApiRequest: inbox, health, profile validation &
       ],
       syncReport: { mode: 'fetch', totalCourses: 1, totalTasks: 1 },
     },
-    version: '0.6.1',
+    version: '0.6.2',
   });
   assert.equal(syncRes.status, 200);
   assert.equal(syncRes.eventReason, 'sync');
   assert.ok(saves >= 1);
 
-  const healthRes = dispatchApiRequest(core, { method: 'GET', pathname: '/api/health', version: '0.6.1' });
+  const healthRes = dispatchApiRequest(core, { method: 'GET', pathname: '/api/health', version: '0.6.2' });
   assert.equal(healthRes.status, 200);
-  assert.equal(healthRes.data.version, '0.6.1');
+  assert.equal(healthRes.data.app, 'ManageBac+ Extension Workbench');
+  assert.equal(healthRes.data.version, '0.6.2');
   assert.equal(typeof healthRes.data.unreadCount, 'number');
   assert.equal(healthRes.data.unreadCount, 1);
   assert.equal(typeof healthRes.data.unweightedGpa, 'number');
@@ -1718,11 +1657,12 @@ test('v0.6.1 StoreCore & dispatchApiRequest: inbox, health, profile validation &
   assert.equal(impBad.data.ok, false);
 });
 
-test('v0.6.1 extension background.js: PUSH_SYNC badge, WORKBENCH_API inbox & OPEN_WORKBENCH offline', async () => {
+test('v0.6.2 extension background.js: PUSH_SYNC badge, WORKBENCH_API inbox & OPEN_WORKBENCH offline', async () => {
   const bgSrc = fs.readFileSync(path.resolve('extension/background.js'), 'utf8');
   const storageData = {};
   const badgeUpdates = [];
   const createdTabs = [];
+  const fetchCalls = [];
   let onMsgListener = null;
 
   const chrome = {
@@ -1793,7 +1733,10 @@ test('v0.6.1 extension background.js: PUSH_SYNC badge, WORKBENCH_API inbox & OPE
     setTimeout,
     clearTimeout,
     AbortController,
-    fetch: async () => { throw new Error('ECONNREFUSED'); },
+    fetch: async (url) => {
+      fetchCalls.push(String(url));
+      throw new Error('ECONNREFUSED');
+    },
   });
 
   assert.equal(typeof api.trigger, 'function');
@@ -1814,8 +1757,9 @@ test('v0.6.1 extension background.js: PUSH_SYNC badge, WORKBENCH_API inbox & OPE
   });
   assert.equal(syncOut.ok, true);
   assert.equal(syncOut.storageMode, 'extension');
-  assert.equal(syncOut.serverOnline, false);
+  assert.equal('serverOnline' in syncOut, false);
   assert.equal(syncOut.unreadCount, 1);
+  assert.equal(fetchCalls.some((url) => /127\.0\.0\.1|localhost/i.test(url)), false);
   assert.equal(badgeUpdates.at(-1), '1');
   assert.ok(storageData.mbp_db_v1);
   assert.ok(storageData.mbp_db_rev);
@@ -1846,34 +1790,61 @@ test('v0.6.1 extension background.js: PUSH_SYNC badge, WORKBENCH_API inbox & OPE
   const openOut = await sendMsg({ type: 'OPEN_WORKBENCH', hash: '#messages' });
   assert.equal(openOut.ok, true);
   assert.equal(createdTabs.at(-1).url, 'chrome-extension://test-id/workbench/index.html#messages');
+  assert.equal(fetchCalls.some((url) => /127\.0\.0\.1|localhost/i.test(url)), false);
 });
 
-test('v0.6.1 autostart helpers: launchd default logDir, TCC check & Windows VBS', () => {
-  const plist = buildLaunchdPlist({
-    nodeBin: '/usr/local/bin/node',
-    rootDir: '/Users/demo/managebac-plus',
-    host: '127.0.0.1',
-    port: 4321,
-  });
-  assert.ok(plist.includes('<plist version="1.0">'));
-  assert.ok(plist.includes('com.managebacplus.server'));
-  assert.ok(plist.includes('/usr/local/bin/node'));
-  assert.ok(plist.includes('<key>RunAtLoad</key>'));
-  assert.ok(plist.includes('<key>KeepAlive</key>'));
-  assert.ok(plist.replace(/\\/g, '/').includes('Library/Logs/managebac-plus'));
-  assert.ok(plist.includes('127.0.0.1'));
-  assert.ok(plist.includes('4321'));
+test('v0.6.2 palette setting defaults to bnds, toggles to prism, normalizes invalid values and persists', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mbp-palette-'));
+  try {
+    const store = new FileBackedStore(tmpDir);
+    const api = createApiCaller(store);
+    assert.equal(api('state').data.settings.palette, 'bnds');
 
-  assert.equal(isMacTccProtectedDir('/Users/demo/Desktop/managebac-plus', '/Users/demo'), true);
-  assert.equal(isMacTccProtectedDir('/Users/demo/Documents/mb', '/Users/demo'), true);
-  assert.equal(isMacTccProtectedDir('/Users/demo/Downloads/mb', '/Users/demo'), true);
-  assert.equal(isMacTccProtectedDir('/Users/demo/Projects/managebac-plus', '/Users/demo'), false);
+    const toPrism = api('settings', { method: 'PATCH', body: { palette: 'prism' } });
+    assert.equal(toPrism.status, 200);
+    assert.equal(toPrism.data.settings.palette, 'prism');
 
-  const vbs = buildWindowsStartupVbs({
-    nodeBin: 'C:\\Program Files\\nodejs\\node.exe',
-    rootDir: 'C:\\Users\\demo\\managebac-plus',
-  });
-  assert.ok(vbs.includes('WScript.Shell'));
-  assert.ok(vbs.includes('node.exe'));
-  assert.ok(vbs.includes('start.mjs'));
+    const reloadedPrism = new FileBackedStore(tmpDir);
+    assert.equal(reloadedPrism.getState().settings.palette, 'prism');
+
+    const badStr = createApiCaller(reloadedPrism)('settings', { method: 'PATCH', body: { palette: 'neon' } });
+    assert.equal(badStr.status, 200);
+    assert.equal(badStr.data.settings.palette, 'bnds');
+
+    const badNum = createApiCaller(reloadedPrism)('settings', { method: 'PATCH', body: { palette: 123 } });
+    assert.equal(badNum.status, 200);
+    assert.equal(badNum.data.settings.palette, 'bnds');
+
+    const reloadedFinal = new FileBackedStore(tmpDir);
+    assert.equal(reloadedFinal.getState().settings.palette, 'bnds');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.6.2 dual-palette UI wiring across workbench, popup and content script CSS', () => {
+  const indexHtml = fs.readFileSync(path.resolve('web/index.html'), 'utf8');
+  const appJs = fs.readFileSync(path.resolve('web/app.js'), 'utf8');
+  const webCss = fs.readFileSync(path.resolve('web/styles.css'), 'utf8');
+  const popupCss = fs.readFileSync(path.resolve('extension/popup.css'), 'utf8');
+  const contentCss = fs.readFileSync(path.resolve('extension/content.css'), 'utf8');
+
+  assert.match(indexHtml, /id=["']btn-palette["']/);
+  assert.ok(appJs.includes('btn-palette'), 'web/app.js should bind #btn-palette');
+  assert.ok(appJs.includes('prism'), 'web/app.js should handle prism palette');
+  assert.ok(webCss.includes('data-palette="prism"'), 'web/styles.css should define data-palette="prism"');
+  assert.ok(popupCss.includes('data-palette="prism"'), 'extension/popup.css should define data-palette="prism"');
+  assert.ok(contentCss.includes('.mbp2-prism'), 'extension/content.css should define .mbp2-prism');
+});
+
+test('v0.6.2 manifest & default health metadata reflect pure standalone extension', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.resolve('extension/manifest.json'), 'utf8'));
+  assert.equal(manifest.version, '0.6.2');
+  const hostPerms = Array.isArray(manifest.host_permissions) ? manifest.host_permissions : [];
+  assert.equal(hostPerms.some((h) => /127\.0\.0\.1|localhost/i.test(String(h))), false);
+
+  const health = dispatchApiRequest(new StoreCore(), { method: 'GET', pathname: '/api/health' });
+  assert.equal(health.status, 200);
+  assert.equal(health.data.app, 'ManageBac+ Extension Workbench');
+  assert.equal(health.data.version, '0.6.2');
 });

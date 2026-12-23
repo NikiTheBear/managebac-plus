@@ -10,10 +10,10 @@
 
 ## 页面
 
-- `index.html` — 介绍首页：交互式工作台预览、功能 Bento、可拖动 BNDS GPA 计算器、桌面提醒 / 精准校时演示、双模式架构、下载安装。
-- `docs.html` — 文档中心：快速开始、两种安装方式、首次同步、全部功能指南、GPA 规则与 CNCC 2026–2027 表、提醒校时、浏览器支持、隐私、FAQ、开发架构、更新日志。
+- `index.html` — 介绍首页：交互式工作台预览、功能 Bento、可拖动 BNDS GPA 计算器、桌面提醒 / 精准校时演示、纯扩展单包架构、下载安装。
+- `docs.html` — 文档中心：快速开始、纯扩展单包安装与旧版迁移、首次同步与双配色导览、全部功能指南、GPA 规则与 CNCC 2026–2027 独立表、提醒校时、浏览器支持、隐私、FAQ、开发架构、更新日志。
 - `assets/` — `styles.css`、`app.js`、`favicon.svg` 与校园插画 `campus.svg`。
-- `downloads/` — 与仓库 `dist/` 同步的 v0.6.1 发布包与安装说明 PDF。
+- `downloads/` — 与仓库 `dist/` 同步的 v0.6.2 纯扩展单包（`managebac-plus-extension-0.6.2.zip`）。
 
 ## 本地预览
 
@@ -27,14 +27,14 @@ npx serve site
 
 ## 发布前同步下载文件
 
-站点里的下载文件是仓库发布物的副本；重新打包后记得同步：
+`npm run pack` 会自动打包并同步纯扩展 ZIP 到 `site/downloads/`；如需手动同步，可执行：
 
 ```bash
 npm run pack
-cp dist/managebac-plus-extension-0.6.1.zip dist/managebac-plus-0.6.1.zip site/downloads/
+cp dist/managebac-plus-extension-0.6.2.zip site/downloads/
 ```
 
-如果版本号变化，同时更新两处 HTML 中的 ZIP 文件名、`v0.6.1` 文案、`docs.html` 的更新日志与 `app.js` 的 `SEARCH_INDEX`。
+如果版本号变化，同时更新两处 HTML 中的 ZIP 文件名、`v0.6.2` 文案、`docs.html` 的更新日志与 `app.js` 的 `SEARCH_INDEX`。
 
 ## 设计说明
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ManageBac+ — 智能学术工作台 v0.6.1</title>
+  <title>ManageBac+ — 智能学术工作台 v0.6.2</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -13,7 +13,7 @@
         <div class="brand-mark" aria-hidden="true">M+</div>
         <div class="brand-copy">
           <div class="brand-name">ManageBac+</div>
-          <div class="brand-tag" id="profile-tag">AP / A-Level / IB DP · v0.6.1</div>
+          <div class="brand-tag" id="profile-tag">AP / A-Level / IB DP · v0.6.2</div>
         </div>
       </div>
 
@@ -79,11 +79,14 @@
         </div>
         <div class="sse-row">
           <span class="sse-dot" id="sse-dot"></span>
-          <span id="sse-label">实时通道连接中</span>
+          <span id="sse-label">扩展本地直连</span>
         </div>
         <div class="foot-actions">
-          <button class="btn-ghost" id="btn-theme" type="button" title="切换到深色（十一配色）" aria-label="切换到深色（十一配色）">🌙 十一深色</button>
-          <a class="btn-ghost" href="/api/export.ics" data-export-ics>📥 导出 .ics</a>
+          <button class="btn-ghost" id="btn-palette" type="button" title="当前：十一配色 · 点击切换炫彩极光" aria-label="切换主题配色">✨ 炫彩极光</button>
+          <button class="btn-ghost" id="btn-theme" type="button" title="切换到深色" aria-label="切换浅色/深色">🌙 深色</button>
+        </div>
+        <div class="foot-actions foot-actions-sub">
+          <a class="btn-ghost" href="#export-ics" data-export-ics>📥 导出 DDL 日历 (.ics)</a>
         </div>
       </div>
     </aside>

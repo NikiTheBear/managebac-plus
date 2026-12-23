@@ -1,6 +1,6 @@
 /**
  * ManageBac+ 共享核心存储引擎（100% 浏览器安全 ESM，零 Node 依赖）
- * 供本地 Node Server（server/store.mjs）与扩展内置离线工作台共用同一套数据逻辑与路由。
+ * 供纯扩展内置离线工作台（chrome.storage.local）运行完整数据逻辑与 API 路由。
  */
 import { DEFAULT_PROFILE_ID, GPA_RULE_TEMPLATES, PROFILES, getProfileById } from '../profiles/index.js';
 import { resolveCourse } from './courses.js';
@@ -690,6 +690,11 @@ export function healDbInPlace(db, now = new Date()) {
     db.settings.homeRecentHours = normalizedHomeRecentHours;
     changed = true;
   }
+  const normalizedPalette = normalizePalette(db.settings.palette, 'bnds');
+  if (db.settings.palette !== normalizedPalette) {
+    db.settings.palette = normalizedPalette;
+    changed = true;
+  }
 
   const courseRes = healCoursesAndExcludePatterns(db);
   if (courseRes.changed) changed = true;
@@ -789,6 +794,11 @@ function nullableNum(value) {
 function normalizeColor(value, fallback = '#64748b') {
   const s = String(value ?? '').trim();
   return /^#[0-9a-f]{3,8}$/i.test(s) ? s : fallback;
+}
+
+export function normalizePalette(val, fallback = 'bnds') {
+  if (val === undefined || val === null || val === '') return fallback;
+  return String(val).trim().toLowerCase() === 'prism' ? 'prism' : 'bnds';
 }
 
 export function normalizeHomeRecentHours(val, fallback = 24) {
@@ -979,6 +989,7 @@ export function createDefaultDb() {
       profileId: profile.id,
       schoolOrigin: profile.defaultOrigin,
       theme: 'light',
+      palette: 'bnds',
       useWeightedGpa: false,
       targetGpa: 4.3,
       gpaRules: getDefaultGpaRules(profile),
@@ -1021,6 +1032,10 @@ function hydrateDbObject(parsed) {
   if (!Object.prototype.hasOwnProperty.call(rawSettings, 'homeRecentHours')) {
     migrated = true;
   }
+  if (!Object.prototype.hasOwnProperty.call(rawSettings, 'palette')) {
+    migrated = true;
+  }
+  mergedSettings.palette = normalizePalette(rawSettings.palette, 'bnds');
   if (!rawSettings.gpaRules && rawSettings.gradingScale) {
     mergedSettings.gpaRules = migrateLegacyScaleToGpaRules(rawSettings.gradingScale, base.settings.gpaRules);
     migrated = true;
@@ -1370,6 +1385,9 @@ export class StoreCore {
         normalizeHomeRecentHours(cur.homeRecentHours, 24),
       );
     }
+    next.palette = patch.palette !== undefined
+      ? normalizePalette(patch.palette, normalizePalette(cur.palette, 'bnds'))
+      : normalizePalette(cur.palette, 'bnds');
     const profileId = patch.profileId ?? patch.gpaRules?.profileId ?? cur.profileId;
     const profile = getProfileById(profileId);
     if (profile.id !== profileId || profile.status !== 'active') throw new Error('invalid_profile');
@@ -1616,7 +1634,7 @@ export class StoreCore {
   }
 }
 
-export function dispatchApiRequest(store, { method = 'GET', pathname = '/', body = {}, version = '0.6.1' } = {}) {
+export function dispatchApiRequest(store, { method = 'GET', pathname = '/', body = {}, version = '0.6.2' } = {}) {
   const m = String(method || 'GET').toUpperCase();
   const rawPath = String(pathname || '/');
   const qIdx = rawPath.indexOf('?');
@@ -1631,7 +1649,7 @@ export function dispatchApiRequest(store, { method = 'GET', pathname = '/', body
         status: 200,
         data: {
           ok: true,
-          app: 'ManageBac+ Local Server',
+          app: 'ManageBac+ Extension Workbench',
           version,
           source: st.dataset.source,
           courseCount: (st.dataset.courses || []).length,

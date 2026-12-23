@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>文档中心 — ManageBac+ v0.6.1</title>
-  <meta name="description" content="ManageBac+ 完整文档：安装扩展、首次同步、首页与 GPA、成绩趋势、GPA 规则与 CNCC 表格、作业 DDL、智能课表、消息中心、桌面提醒与精准校时、隐私、常见问题、开发架构与更新日志。" />
+  <title>文档中心 — ManageBac+ v0.6.2</title>
+  <meta name="description" content="ManageBac+ v0.6.2 完整文档：纯扩展单包安装、一键双配色切换、首次同步、首页与 GPA、成绩趋势反推、GPA 规则与 CNCC 2026–2027 独立表、作业 DDL、智能课表、消息中心、桌面提醒与精准校时、隐私、常见问题、架构与更新日志。" />
   <meta name="author" content="SCP7097 &amp;&amp; NikiTheBear" />
   <link rel="canonical" href="https://scp7097.github.io/SCP7097-NikiTheBear/docs.html" />
   <meta property="og:url" content="https://scp7097.github.io/SCP7097-NikiTheBear/docs.html" />
@@ -55,7 +55,7 @@
           <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
         </button>
-        <a class="btn btn-primary btn-sm header-cta" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+        <a class="btn btn-primary btn-sm header-cta" href="downloads/managebac-plus-extension-0.6.2.zip" download>
           下载扩展
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
         </a>
@@ -74,7 +74,7 @@
     <a class="mobile-link" href="#quickstart">快速开始 <span>START</span></a>
     <a class="mobile-link" href="#gpa-rules">GPA 规则 <span>RULES</span></a>
     <div class="mobile-foot">
-      <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>下载纯扩展版 v0.6.1</a>
+      <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.2.zip" download>下载纯扩展版 v0.6.2</a>
       <a class="btn btn-outline" href="index.html">返回介绍首页</a>
     </div>
   </div>
@@ -125,7 +125,7 @@
       </nav>
       <div class="sidebar-card">
         <span>当前版本</span>
-        <strong>v0.6.1</strong>
+        <strong>v0.6.2</strong>
         <a href="#changelog">查看更新日志 →</a>
       </div>
     </aside>
@@ -142,8 +142,8 @@
           </div>
           <div class="doc-meta-card">
             <span>适用版本</span>
-            <strong>v0.6.1</strong>
-            <span>更新于 2026-12-22 · 约 16 分钟阅读</span>
+            <strong>v0.6.2</strong>
+            <span>更新于 2026-12-23 · 约 14 分钟阅读</span>
           </div>
         </div>
         <div class="doc-quick-links">
@@ -158,12 +158,12 @@
       <!-- ===== Quickstart ===== -->
       <section class="doc-section" id="quickstart">
         <h2>快速开始 <a class="anchor" href="#quickstart" aria-label="链接到快速开始">#</a></h2>
-        <p>ManageBac+ 默认以<strong>零服务器纯扩展模式</strong>运行：下载一个 ZIP、解压、加载到 Chromium 浏览器，然后登录 ManageBac 点一次同步。整个流程不需要 Node.js、命令行或任何云端账号。</p>
+        <p>ManageBac+ v0.6.2 采用<strong>纯扩展单包架构</strong>：下载一个 ZIP、解压、加载到 Chromium 浏览器，然后登录 ManageBac 点一次同步。完全不需要 Node.js、不需要启动本地服务器、不需要命令行或任何云端账号。</p>
         <div class="doc-cards">
           <div class="doc-card">
             <span class="dc-num">01</span>
             <b>下载并解压</b>
-            <p>获取 <code>managebac-plus-extension-0.6.1.zip</code>，解压到固定目录，确认根目录直接包含 <code>manifest.json</code>。</p>
+            <p>获取 <code>managebac-plus-extension-0.6.2.zip</code>，解压到固定目录，确认根目录直接包含 <code>manifest.json</code>。</p>
           </div>
           <div class="doc-card">
             <span class="dc-num">02</span>
@@ -181,12 +181,9 @@
           <li><b>离线内置工作台</b>：首页、单科页、成绩趋势、GPA 与算分、作业与 DDL、轮转课表、消息中心与规则配置。</li>
           <li><b>三套课程模板</b>：BNDS AP、A-Level 与 IB DP，可编辑并支持 JSON 导入 / 导出。</li>
           <li><b>桌面提醒与精准校时</b>：上课、老师新消息、成绩 / 评语更新三类系统通知。</li>
-          <li><b>数据自主</b>：全部保存在本机 <code>chrome.storage.local</code>，支持 JSON 备份迁移。</li>
+          <li><b>一键双配色切换</b>：内置 <b>十一配色 ↔ 炫彩极光</b> 两套配色（各含浅色 / 深色），工作台、弹窗与页内菜单同步换肤。</li>
+          <li><b>数据自主</b>：全部保存在本机 <code>chrome.storage.local</code>，支持 JSON 备份导出 / 导入与旧版 <code>data/db.json</code> 迁移。</li>
         </ul>
-        <div class="callout tip">
-          <span class="co-ico">TIP</span>
-          <p><strong>需要本地文件镜像？</strong> 完整包额外提供可选的本地服务（<code>127.0.0.1:4321</code>）、<code>data/db.json</code>、SSE 实时推送与开机自启动，需要 <strong>Node.js ≥ 20</strong>。日常使用优先推荐纯扩展版。详见 <a class="inline-link" href="#install-full">完整包安装</a>。</p>
-        </div>
         <div class="callout info">
           <span class="co-ico">i</span>
           <p><strong>浏览器范围：</strong> 支持 Google Chrome、Microsoft Edge（推荐），以及 Brave、Opera、Vivaldi 等 Chromium 内核浏览器；暂不支持 Firefox 与 Safari。</p>
@@ -196,18 +193,18 @@
       <!-- ===== Install ===== -->
       <section class="doc-section" id="install">
         <h2>安装扩展 <a class="anchor" href="#install" aria-label="链接到安装扩展">#</a></h2>
-        <p>两种安装方式使用同一套扩展代码，区别只在于是否需要可选的本地服务。首次安装请先阅读 <a class="inline-link" href="#browsers">浏览器支持</a> 中的扩展管理页地址。</p>
+        <p>ManageBac+ v0.6.2 统一分发纯扩展单包，完全无需 Node.js 与命令行。首次安装请先阅读 <a class="inline-link" href="#browsers">浏览器支持</a> 中的扩展管理页地址。</p>
 
-        <h3 id="install-extension">方式一 · 零服务器纯扩展版（推荐）</h3>
+        <h3 id="install-extension">纯扩展单包安装（唯一方式）</h3>
         <ol class="numbered">
-          <li>下载 <a class="inline-link" href="downloads/managebac-plus-extension-0.6.1.zip" download><code>managebac-plus-extension-0.6.1.zip</code></a>，解压到一个固定目录（不要放在临时下载目录中随意删除）。Windows 可用 <code>D:\ManageBacPlus-Extension</code>；macOS 可用 <code>~/Projects/managebac-plus-extension</code>。</li>
+          <li>下载 <a class="inline-link" href="downloads/managebac-plus-extension-0.6.2.zip" download><code>managebac-plus-extension-0.6.2.zip</code></a>，解压到一个固定目录（不要放在临时下载目录中随意删除）。Windows 可用 <code>D:\ManageBacPlus-Extension</code>；macOS 可用 <code>~/Projects/managebac-plus-extension</code>。</li>
           <li>确认解压根目录直接包含 <code>manifest.json</code>：
             <div class="code-wrap">
-              <pre class="code-block"><code>managebac-plus-extension-0.6.1/
+              <pre class="code-block"><code>managebac-plus-extension-0.6.2/
 ├─ manifest.json      <span class="c">← 加载扩展时选择这一层目录</span>
 ├─ background.js
 ├─ content.js
-├─ popup.html / popup.js
+├─ popup.html / popup.js / popup.css
 ├─ workbench/         <span class="c">← 内置离线工作台</span>
 ├─ shared/
 ├─ profiles/
@@ -224,37 +221,11 @@
         </ol>
         <div class="callout warn">
           <span class="co-ico">!</span>
-          <p><strong>能读到课程，但成绩一直为 0？</strong> 请先确认 ManageBac 课程页本身已经显示成绩，再进入扩展详情，将 <strong>网站访问权限 / 站点访问权限 / Site access</strong> 设为 <strong>在所有网站上 / On all sites</strong>（或点击同步时允许访问 ManageBac）。扩展需要在后台打开课程页读取分类均分，这与 Node.js 无关。设置后可在工作台右上角点击 <strong>同步 ManageBac</strong> 重新触发完整采集。</p>
+          <p><strong>能读到课程，但成绩一直为 0？</strong> 请先确认 ManageBac 课程页本身已经显示成绩，再进入扩展详情，将 <strong>网站访问权限 / 站点访问权限 / Site access</strong> 设为 <strong>在所有网站上 / On all sites</strong>（或点击同步时允许访问 ManageBac）。扩展需要在后台打开课程页读取分类均分。设置后可在工作台右上角点击 <strong>同步 ManageBac</strong> 重新触发完整采集。</p>
         </div>
         <div class="callout info">
           <span class="co-ico">i</span>
-          <p><strong>更新纯扩展版：</strong> 先在工作台导出 JSON 备份；解压新版覆盖（或加载新目录）后，在扩展管理页点击 <strong>重新加载</strong>，再刷新 ManageBac 页面。</p>
-        </div>
-
-        <h3 id="install-full">方式二 · 完整包 / 本地服务器版（可选）</h3>
-        <p>如果你需要本地文件存储（<code>data/db.json</code>）、本地服务地址 <code>http://127.0.0.1:4321</code>、SSE 实时推送或开机自启动，可以使用完整包。需要 <strong>Node.js 20 或更高版本</strong>，全程零第三方 npm 依赖，无需 <code>npm install</code>。</p>
-        <ol class="numbered">
-          <li>安装 <a class="inline-link" href="https://nodejs.org/" target="_blank" rel="noopener">Node.js 20+</a> LTS 版本。</li>
-          <li>下载 <code>managebac-plus-0.6.1.zip</code> 并解压到固定目录：Windows 例如 <code>D:\ManageBacPlus</code>；macOS <strong>建议放在 <code>~/Projects/managebac-plus</code></strong>。</li>
-          <li>启动本地服务：Windows 双击 <code>start-windows.bat</code>；macOS 双击 <code>start-macos.command</code>（或在目录内执行 <code>npm start</code>）。请保持窗口打开。</li>
-          <li>访问 <code>http://127.0.0.1:4321/api/health</code>，返回包含 <code>"version":"0.6.1"</code> 的 JSON 即表示服务正常。</li>
-          <li>按方式一步骤加载解压目录中的 <strong><code>extension/</code> 子文件夹</strong>。</li>
-          <li>本地服务运行时，弹窗状态变为 <strong>扩展 + 本地服务</strong>，底部显示 <code>本地服务 4321 ↗</code>。每次同步会先写入浏览器存储，再静默镜像到 <code>data/db.json</code>；关闭本地服务后纯扩展工作台仍可正常使用。</li>
-        </ol>
-        <p>可按需配置开机自启动：</p>
-        <div class="code-wrap">
-          <pre class="code-block"><code>npm run autostart:install    <span class="c"># 安装开机自启动</span>
-npm run autostart:status     <span class="c"># 查看运行状态</span>
-npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></code></pre>
-          <button class="code-copy" type="button" data-copy>复制</button>
-        </div>
-        <div class="callout warn">
-          <span class="co-ico">!</span>
-          <p><strong>macOS TCC 权限提示：</strong> 如果把项目放在 <code>~/Desktop</code>、<code>~/Documents</code> 或 <code>~/Downloads</code>，macOS 隐私保护可能拦截 LaunchAgent 读取文件，导致开机自启动失败。请移至 <code>~/Projects/managebac-plus</code> 再重新执行 <code>npm run autostart:install</code>，或直接使用零服务器纯扩展版。</p>
-        </div>
-        <div class="callout info">
-          <span class="co-ico">i</span>
-          <p><strong>提醒仍然由扩展提供：</strong> 本地服务器网页 <code>http://127.0.0.1:4321</code> 无法发送系统通知。桌面提醒与精准校时请始终从扩展弹窗的 <strong>打开工作台</strong> 进入配置。更新完整包时，覆盖文件前请先关闭本地服务并<strong>保留 <code>data/</code> 目录</strong>。</p>
+          <p><strong>更新与旧版迁移：</strong> 常规更新前先在工作台导出 JSON 备份，解压新版覆盖（或加载新目录）后在扩展管理页点击 <strong>重新加载</strong>，再刷新 ManageBac 页面。若此前使用过旧版 v0.5 / v0.6.0 / v0.6.1 本地服务版，可在工作台 <strong>数据管理</strong> 中直接导入原有的 <code>data/db.json</code> 文件完成迁移。</p>
         </div>
       </section>
 
@@ -264,12 +235,12 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
         <p>点击工具栏中的扩展图标即可打开弹窗。弹窗负责同步控制与状态概览，具体的学习视图全部在内置工作台里。</p>
         <h3>扩展弹窗</h3>
         <ul class="bullets">
-          <li><b>状态标签</b>：仅扩展运行时显示「零服务器 · 就绪」；检测到本地服务在线时显示「扩展 + 本地服务」。</li>
+          <li><b>状态标签</b>：显示「纯扩展 · 离线就绪」及当前版本状态。</li>
           <li><b>核心数字</b>：当前 GPA（无加权模式下只显示当前 GPA）、加权 GPA（若启用加权）与已同步课程数。</li>
           <li><b>自动同步</b>：勾选「自动同步全部课程」，可选间隔 <code>30 秒</code>、<code>60 秒</code>、<code>5 分钟</code>、<code>15 分钟</code>（默认 60 秒）。需要至少一个已登录的 ManageBac 标签页保持打开。</li>
           <li><b>四个入口</b>：「同步全部课程和课表」「打开工作台」「消息中心」「课程体系与规则」。</li>
           <li><b>同步摘要</b>：上次同步显示有总评的科目数、有分类均分的科目数、任务数、课表天数 / 节数、采集模式与时间。</li>
-          <li><b>十一配色主题</b>：内置「十一配色」浅色与深色两套皮肤（红砖、校门朱红、晴空蓝、暖石白）。工作台侧边栏左下角的「🌙 十一深色 / ☀️ 十一浅色」可一键切换并保存；扩展弹窗、页内 MB+ 菜单与工具栏图标同步换肤。</li>
+          <li><b>一键双配色切换（十一配色 ↔ 炫彩极光）</b>：内置 <b>十一配色</b>（红砖、校门朱红、晴空蓝、暖石白）与 <b>炫彩极光</b> 两套主题方案，各自均含浅色 / 深色两种明暗模式（共 4 种视觉风格）。工作台侧边栏左下角按钮可一键切换并保存，扩展弹窗与页内 <code>MB+</code> 菜单同步换肤。</li>
         </ul>
         <h3>工作台路由一览</h3>
         <div class="table-wrap">
@@ -476,7 +447,7 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
       <!-- ===== Alerts ===== -->
       <section class="doc-section" id="alerts">
         <h2>桌面提醒与精准校时 <a class="anchor" href="#alerts" aria-label="链接到桌面提醒与精准校时">#</a></h2>
-        <p>桌面提醒由扩展后台的 Service Worker 调度。配置入口在 <strong>扩展弹窗 → 打开工作台 → 智能课表（<code>#schedule</code>）→ 🔔 提醒设置</strong>；本地服务器网页 <code>http://127.0.0.1:4321</code> 无法发送系统通知。</p>
+        <p>桌面提醒由扩展后台的 Service Worker 调度。配置入口在 <strong>扩展弹窗 → 打开工作台 → 智能课表（<code>#schedule</code>）→ 🔔 提醒设置</strong>。</p>
         <div class="table-wrap">
           <table class="doc-table">
             <thead><tr><th>提醒类型</th><th>默认触发条件</th><th>点击通知跳转到</th></tr></thead>
@@ -543,14 +514,14 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
       <!-- ===== Privacy ===== -->
       <section class="doc-section" id="privacy">
         <h2>隐私与安全 <a class="anchor" href="#privacy" aria-label="链接到隐私与安全">#</a></h2>
-        <p>ManageBac+ 的设计原则是 <strong>local-first</strong>：默认不依赖任何自有服务器，也没有账号体系。扩展只向以下主机发起请求：<code>*.managebac.cn</code>、<code>*.managebac.com</code>、<code>127.0.0.1:4321</code> / <code>localhost:4321</code>，以及校时失败时的公开授时接口。</p>
+        <p>ManageBac+ 的设计原则是 <strong>local-first</strong>：完全不依赖任何本地或云端业务服务器，也没有账号体系。扩展只向以下主机发起请求：<code>*.managebac.cn</code>、<code>*.managebac.com</code>，以及校时失败时的公开授时接口。</p>
         <div class="table-wrap">
           <table class="doc-table">
             <thead><tr><th>数据</th><th>存放位置</th><th>说明</th></tr></thead>
             <tbody>
-              <tr><td><b>课程、成绩、作业、课表、出勤</b></td><td><code>chrome.storage.local</code>（键 <code>mbp_db_v1</code>）</td><td>纯扩展模式唯一主存储；完整包模式额外静默镜像到本机 <code>data/db.json</code></td></tr>
+              <tr><td><b>课程、成绩、作业、课表、出勤</b></td><td><code>chrome.storage.local</code>（键 <code>mbp_db_v1</code>）</td><td>纯扩展单包唯一主存储，支持导出 JSON 备份</td></tr>
               <tr><td><b>消息摘要与历史评语</b></td><td>仅本机存储</td><td>只保存列表页文本预览，不保存原始 HTML、查询 token 或任意目标 URL</td></tr>
-              <tr><td><b>提醒设置、校时结果、已提醒记录</b></td><td>本机浏览器</td><td>只用于本地调度与展示，不上传</td></tr>
+              <tr><td><b>提醒设置、校时结果、配色偏好</b></td><td>本机浏览器</td><td>只用于本地调度与展示，不上传</td></tr>
               <tr><td><b>DOM 诊断报告</b></td><td>本机 / 手动导出</td><td>自动脱敏，只保留结构标签、类名与路由模板</td></tr>
               <tr><td><b>校时请求</b></td><td>学校服务器或公开授时接口</td><td>不带 Cookie，只读取时间，不上传任何本地数据</td></tr>
             </tbody>
@@ -558,13 +529,13 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
         </div>
         <ul class="bullets">
           <li>仓库源码、示例数据、文档与测试<strong>不包含任何真实学生 ID、课程编号、教师信息、作业标题或成绩数值</strong>。</li>
-          <li>可选本地服务只监听 <code>127.0.0.1:4321</code>，不向局域网或公网暴露。</li>
+          <li>不开启任何本地监听端口，不向局域网或公网暴露。</li>
           <li>扩展仅申请运行所需权限：<code>storage</code>、<code>unlimitedStorage</code>、<code>alarms</code>、<code>notifications</code>、<code>tabs</code>，以及上面列出的站点访问权限。</li>
           <li>消息中心不会修改 ManageBac 原站状态；已读与收藏只保存在本机。</li>
         </ul>
         <div class="callout warn">
           <span class="co-ico">!</span>
-          <p><strong>请勿公开分享导出备份。</strong> JSON 备份与 <code>data/</code> 目录包含你的课程与成绩信息；迁移到新电脑时请通过私密方式传输。卸载扩展前如需保留历史，请先导出备份；若曾开启完整包自启动，请先运行 <code>npm run autostart:uninstall</code>。</p>
+          <p><strong>请勿公开分享导出备份。</strong> 导出的 JSON 备份包含你的课程与成绩信息；迁移到新电脑时请通过私密方式传输。卸载扩展前如需保留历史，请先在工作台 <strong>数据管理</strong> 中导出备份。</p>
         </div>
       </section>
 
@@ -585,9 +556,9 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
             </div>
           </details>
           <details class="faq-item">
-            <summary>为什么弹窗不再提示「网页未启动」？</summary>
+            <summary>还需要安装 Node.js 或启动本地服务吗？</summary>
             <div class="faq-body">
-              <p>v0.6.1 默认是零服务器纯扩展模式，无需本地服务即可完整使用。只有检测到 <code>127.0.0.1:4321</code> 在线时，弹窗才会切换为「扩展 + 本地服务」，并在底部显示 <code>本地服务 4321 ↗</code>。</p>
+              <p>不需要。v0.6.2 已全面切换为纯扩展单包架构，解压加载到 Chrome / Edge 后即可使用全部功能，无需命令行或本地服务。若你以前使用过旧版 v0.5 / v0.6.0 / v0.6.1 本地服务，只需在工作台「数据管理」中导入原有的 <code>data/db.json</code> 即可无缝迁移历史数据。</p>
             </div>
           </details>
           <details class="faq-item">
@@ -607,7 +578,7 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
             <div class="faq-body">
               <p>依次检查：</p>
               <ul>
-                <li>确认是从扩展弹窗打开的<strong>内置工作台</strong>（不是 <code>127.0.0.1:4321</code>），并在「智能课表 → 🔔 提醒设置」中开启总开关与对应提醒类型。</li>
+                <li>确认已在扩展内置工作台的「智能课表 → 🔔 提醒设置」中开启总开关与对应提醒类型。</li>
                 <li>浏览器保持运行，系统与浏览器通知权限允许 Chrome / Edge 发送通知，并关闭「勿扰 / 专注助手」。</li>
                 <li>上课提醒需要先同步到完整课表；轮转课表需包含对应日期。</li>
                 <li>新消息 / 成绩提醒需要至少一个已登录的 ManageBac 标签页保持打开并开启自动同步。</li>
@@ -628,21 +599,15 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
             </div>
           </details>
           <details class="faq-item">
-            <summary>完整包提示端口 4321 被占用？</summary>
+            <summary>如何切换「十一配色」与「炫彩极光」以及浅色 / 深色？</summary>
             <div class="faq-body">
-              <p>关闭旧版 ManageBac+ 本地服务窗口后重试；或者直接使用零服务器纯扩展版，它不依赖本地端口。</p>
-            </div>
-          </details>
-          <details class="faq-item">
-            <summary>macOS 执行 autostart:install 后无法访问 4321？</summary>
-            <div class="faq-body">
-              <p>常见原因是项目位于 <code>~/Desktop</code>、<code>~/Documents</code> 或 <code>~/Downloads</code>，被 macOS TCC 隐私保护拦截。请把目录移到 <code>~/Projects/managebac-plus</code> 后重新执行 <code>npm run autostart:install</code>，或者直接使用纯扩展版。</p>
+              <p>在工作台侧边栏底部点击配色切换按钮即可在 <strong>十一配色 ↔ 炫彩极光</strong> 之间切换，旁边的明暗按钮负责切换浅色 / 深色（共 4 种视觉风格）。设置会持久化保存在本机，并同步到扩展弹窗与页内 <code>MB+</code> 菜单。</p>
             </div>
           </details>
           <details class="faq-item">
             <summary>如何更新、备份或卸载？</summary>
             <div class="faq-body">
-              <p><strong>纯扩展版：</strong> 先在工作台导出 JSON 备份；解压新版覆盖（或加载新目录），在扩展管理页点击「重新加载」，刷新 ManageBac 页面。<strong>完整包：</strong> 先关闭本地服务（若开启自启动先执行 <code>npm run autostart:uninstall</code>），覆盖时保留 <code>data/</code> 目录，重新加载 <code>extension/</code> 并重启服务。<strong>卸载：</strong> 在扩展管理页移除 ManageBac+ Collector；若曾开启自启动，先卸载自启动再删除目录。</p>
+              <p><strong>更新：</strong> 先在工作台「数据管理」导出 JSON 备份；解压新版 <code>managebac-plus-extension-0.6.2.zip</code> 覆盖（或加载新目录），在扩展管理页点击「重新加载」，再刷新 ManageBac 页面。<strong>旧版迁移：</strong> 在「数据管理」直接导入旧版 <code>data/db.json</code>。<strong>卸载：</strong> 在扩展管理页移除 ManageBac+ Collector 并删除解压目录即可。</p>
             </div>
           </details>
         </div>
@@ -654,13 +619,12 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
         <p>ManageBac+ 是一个零第三方运行时依赖的 Node.js 项目：不需要 <code>npm install</code>，扩展源码通过自带的零依赖打包器生成 MV3 脚本与内置工作台。站点文档（<code>site/</code>）同样是零构建的静态 HTML / CSS / JS。</p>
         <div class="code-wrap">
           <pre class="code-block"><code>managebac-plus/
-├── extension/    <span class="c"># MV3 扩展（内置工作台 + 采集器）</span>
+├── extension/    <span class="c"># MV3 纯扩展单包（内置离线工作台 + 采集器）</span>
 ├── shared/       <span class="c"># 共享引擎（StoreCore / grading / inbox / trends 等）</span>
 ├── profiles/     <span class="c"># 课程体系：BNDS AP / A-Level / IB DP / MYP</span>
 ├── web/          <span class="c"># 工作台前端源码（构建至 extension/workbench/）</span>
-├── server/       <span class="c"># 可选本地服务（127.0.0.1:4321 + SSE + db.json）</span>
-├── scripts/      <span class="c"># build / pack / start / autostart / icons</span>
-├── tests/        <span class="c"># node --test 单元、回归与端到端测试</span>
+├── scripts/      <span class="c"># build / pack / icons</span>
+├── tests/        <span class="c"># node --test 单元、回归与集成测试</span>
 └── site/         <span class="c"># 本介绍与文档站（纯静态）</span></code></pre>
           <button class="code-copy" type="button" data-copy>复制</button>
         </div>
@@ -674,8 +638,7 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
               <tr><td><code>shared/grading.js</code></td><td>Profile 规则、等级判定、<code>additive</code> / <code>table</code> 加权与组合总评计算</td></tr>
               <tr><td><code>shared/diff.js</code> / <code>inbox.js</code></td><td>比较同步前后差异并生成本地动态与消息中心条目</td></tr>
               <tr><td><code>shared/schedule.js</code> / <code>clock.js</code> / <code>trends.js</code></td><td>轮转课表与提醒调度、精准校时、成绩趋势与历史回填</td></tr>
-              <tr><td><code>web/</code> → <code>extension/workbench/</code></td><td>内置离线工作台前端（同时由 <code>server/</code> 本地服务提供网页版）</td></tr>
-              <tr><td><code>server/index.mjs</code> / <code>store.mjs</code></td><td>可选本地 HTTP 服务：REST API、SSE 实时推送、<code>data/db.json</code> 持久化</td></tr>
+              <tr><td><code>web/</code> → <code>extension/workbench/</code></td><td>内置离线工作台前端（含双配色主题切换与数据管理）</td></tr>
             </tbody>
           </table>
         </div>
@@ -684,18 +647,15 @@ npm run autostart:uninstall  <span class="c"># 移除开机自启动</span></cod
           <pre class="code-block"><code><span class="c"># 构建扩展（content.js / background.js / workbench）并运行全部测试</span>
 npm run check
 
-<span class="c"># 生成发布包 dist/managebac-plus-extension-0.6.1.zip 与 dist/managebac-plus-0.6.1.zip</span>
-npm run pack
-
-<span class="c"># 可选：启动本地 Web 工作台（127.0.0.1:4321）</span>
-npm start</code></pre>
+<span class="c"># 生成发布包 dist/managebac-plus-extension-0.6.2.zip 并自动同步至 site/downloads/</span>
+npm run pack</code></pre>
           <button class="code-copy" type="button" data-copy>复制</button>
         </div>
-        <h3>双模式数据流</h3>
+        <h3>纯扩展数据流</h3>
         <ul class="bullets">
-          <li><b>纯扩展模式</b>：ManageBac 页面 → content script 采集 → 后台 StoreCore 写入 <code>chrome.storage.local</code> → 扩展内置工作台（<code>chrome-extension://…/workbench/index.html</code>）读取。</li>
-          <li><b>完整包模式</b>：同一份同步载荷在主存储写入后，会通过 <code>POST /api/sync</code> 静默镜像到 <code>http://127.0.0.1:4321</code>；服务写入 <code>data/db.json</code> 并通过 SSE 推送给本地网页工作台。镜像失败或超时不会影响同步成功。</li>
+          <li><b>采集与存储</b>：ManageBac 页面 → content script 采集 → 后台 StoreCore 写入 <code>chrome.storage.local</code> → 扩展内置工作台（<code>chrome-extension://…/workbench/index.html</code>）读取与展示。</li>
           <li><b>提醒与校时</b>：完全由扩展 Service Worker 负责；<code>chrome.alarms</code> 调度自动同步、校时（每 6 小时）与下一节课提醒，<code>chrome.notifications</code> 弹出系统通知。</li>
+          <li><b>备份与迁移</b>：工作台支持导出 / 导入 JSON 备份，并兼容直接导入旧版 <code>data/db.json</code>。</li>
         </ul>
         <h3>测试与质量</h3>
         <p>测试位于 <code>tests/</code>，使用 Node.js 内置 <code>node --test</code> 运行，覆盖 GPA 与规则模板、消息中心、同步、通知调度与端到端场景。发布前执行 <code>npm run check</code> 即可完成构建加全量测试。</p>
@@ -706,7 +666,17 @@ npm start</code></pre>
         <h2>更新日志 <a class="anchor" href="#changelog" aria-label="链接到更新日志">#</a></h2>
         <div class="timeline">
           <div class="timeline-item current">
-            <div class="timeline-head"><span class="timeline-ver">v0.6.1</span><span class="timeline-tag">当前版本</span></div>
+            <div class="timeline-head"><span class="timeline-ver">v0.6.2</span><span class="timeline-tag">当前版本</span></div>
+            <div class="timeline-title">纯扩展单包架构 · 一键双配色切换（十一配色 ↔ 炫彩极光）</div>
+            <ul>
+              <li>全面精简为纯扩展单包架构，统一分发 <code>managebac-plus-extension-0.6.2.zip</code>，彻底移除本地服务依赖，Chrome / Edge 解压加载即用。</li>
+              <li>新增一键双配色切换：<strong>十一配色 ↔ 炫彩极光</strong>（各含浅色 / 深色共 4 种视觉风格），工作台、弹窗与页内菜单同步换肤。</li>
+              <li>完整保留 CNCC 2026–2027 独立换算表、桌面提醒与精准校时、历史趋势反推与 Majors / Minors。</li>
+              <li>工作台「数据管理」继续支持 JSON 备份导出 / 导入，并兼容迁移旧版 <code>data/db.json</code>。</li>
+            </ul>
+          </div>
+          <div class="timeline-item">
+            <div class="timeline-head"><span class="timeline-ver">v0.6.1</span></div>
             <div class="timeline-title">零服务器纯扩展工作台 · 多课程体系 · 提醒与校时合并</div>
             <ul>
               <li>内置离线工作台与默认零服务器模式：无需 Node.js 即可使用首页、趋势、GPA、作业、课表、消息中心与规则配置。</li>
@@ -762,7 +732,7 @@ npm start</code></pre>
       <div class="doc-help">
         <div>
           <h3>没找到你要的答案？</h3>
-          <p>可以在 GitHub 仓库提交 Issue，或直接阅读安装说明 PDF 与仓库 README 获取更多细节。</p>
+          <p>可以在 GitHub 仓库提交 Issue，或回到本页顶部与仓库 README 查看更多细节。</p>
         </div>
         <a class="btn btn-primary" href="https://github.com/NikiTheBear/managebac-plus/issues" target="_blank" rel="noopener">
           去 GitHub 提问
@@ -786,7 +756,7 @@ npm start</code></pre>
         <div class="footer-about">
           <div class="footer-brand">
             <img src="assets/favicon.svg" alt="" />
-            <div><b>ManageBac+</b><span>BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</span></div>
+            <div><b>ManageBac+</b><span>BY SCP7097 &amp;&amp; NikiTheBear · v0.6.2</span></div>
           </div>
           <p>由 SCP7097 与 NikiTheBear 共同制作。零服务器优先的 ManageBac 增强扩展与离线工作台，为学生自己而做，把分散的信息整理成清晰的节奏。配色灵感来自十一学校校园的红砖、朱红校门与晴空。</p>
           <div class="footer-authors" aria-label="项目作者">
@@ -815,13 +785,13 @@ npm start</code></pre>
           <h4>项目</h4>
           <a href="#architecture">开发与架构</a>
           <a href="#changelog">更新日志</a>
-          <a href="downloads/INSTALL.pdf" target="_blank" rel="noopener">安装说明 PDF</a>
+          <a href="#install">安装指南</a>
           <a href="https://github.com/NikiTheBear/managebac-plus" target="_blank" rel="noopener">GitHub 源码 ↗</a>
         </div>
       </div>
       <div class="footer-bottom">
         <p>ManageBac+ 是独立开源项目，与 ManageBac / Faria Education Group 及北京十一学校官方无关。ManageBac 为其各自权利人的商标。站内界面与数值均为示例数据。<br />© 2026 SCP7097 &amp;&amp; NikiTheBear · Released under the MIT License.</p>
-        <div class="footer-meta">BUILT BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</div>
+        <div class="footer-meta">BUILT BY SCP7097 &amp;&amp; NikiTheBear · v0.6.2</div>
       </div>
     </div>
   </footer>

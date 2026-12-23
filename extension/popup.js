@@ -1,20 +1,28 @@
-const WEB_URL = 'http://127.0.0.1:4321';
 const MANAGEBAC_ORIGINS = ['https://*.managebac.cn/*', 'https://*.managebac.com/*'];
 let activeManageBacOrigin = '';
 
-// 弹窗跟随工作台的「十一配色」主题设置（浅色 / 深色 / 跟随系统）
-function applyThemePreference(pref) {
+// 弹窗跟随工作台的双配色（十一配色 / 炫彩极光）与主题设置（浅色 / 深色 / 跟随系统）
+function applyAppearance(settings) {
+  const pref = settings?.theme === 'dark' || settings?.theme === 'system' ? settings.theme : 'light';
   const sysDark = Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
   const dark = pref === 'dark' || (pref !== 'light' && sysDark);
+  const palette = String(settings?.palette ?? '').trim().toLowerCase() === 'prism' ? 'prism' : 'bnds';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.palette = palette;
 }
 try {
   chrome.storage?.local?.get?.(['mbp_db_v1'], (res) => {
     void chrome.runtime?.lastError;
-    const saved = res?.mbp_db_v1?.settings?.theme;
-    applyThemePreference(saved === 'dark' || saved === 'system' ? saved : 'light');
+    applyAppearance(res?.mbp_db_v1?.settings);
   });
-} catch { /* 保持默认浅色 */ }
+} catch { /* 保持默认浅色十一配色 */ }
+try {
+  chrome.storage?.onChanged?.addListener?.((changes, area) => {
+    if (area === 'local' && changes?.mbp_db_v1) {
+      applyAppearance(changes.mbp_db_v1.newValue?.settings);
+    }
+  });
+} catch { /* 忽略不支持监听的环境 */ }
 
 function requestManageBacHostAccess() {
   const origins = activeManageBacOrigin ? [`${activeManageBacOrigin}/*`] : MANAGEBAC_ORIGINS;
@@ -71,34 +79,11 @@ function modeLabel(mode) {
   return '';
 }
 
-function renderFooter(serverOnline) {
-  const modeEl = document.getElementById('foot-mode');
-  const serverEl = document.getElementById('foot-server');
-  if (modeEl) modeEl.textContent = '数据存于本机浏览器 · 无需本地服务器';
-  if (!serverEl) return;
-  serverEl.textContent = '';
-  if (!serverOnline) return;
-  serverEl.appendChild(document.createTextNode(' · '));
-  const link = document.createElement('a');
-  link.id = 'link-local-server';
-  link.href = '#';
-  link.textContent = '本地服务 4321 ↗';
-  link.className = 'foot-link';
-  link.addEventListener('click', (e) => {
-    e.preventDefault();
-    chrome.tabs.create({ url: WEB_URL });
-    window.close();
-  });
-  serverEl.appendChild(link);
-}
-
 async function refresh() {
   const res = await send({ type: 'GET_POPUP_STATE' });
   const pill = document.getElementById('status-pill');
-  const serverOnline = Boolean(res?.health?.serverOnline || res?.serverHealth?.online);
-  pill.textContent = serverOnline ? '扩展 + 本地服务' : '零服务器 · 就绪';
+  pill.textContent = '纯扩展 · 就绪';
   pill.className = 'pill online';
-  renderFooter(serverOnline);
 
   const unread = res?.health?.unreadCount;
   document.getElementById('btn-inbox').textContent = unread ? `消息中心 · ${unread} 条未读` : '消息中心';

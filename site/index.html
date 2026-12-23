@@ -4,13 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ManageBac+ — 把 ManageBac 变成你的学术驾驶舱</title>
-  <meta name="description" content="ManageBac+ 是一款零服务器优先的开源 Chromium 扩展：自动同步 ManageBac 课程、成绩、作业、课表与消息，生成离线可用的智能学术工作台。支持 AP、A-Level 与 IB DP。" />
+  <meta name="description" content="ManageBac+ 是一款纯扩展单包、零服务器的开源 Chromium 扩展：自动同步 ManageBac 课程、成绩、作业、课表与消息，生成离线可用的智能学术工作台。支持 AP、A-Level 与 IB DP，内置双配色一键切换。" />
   <meta name="author" content="SCP7097 &amp;&amp; NikiTheBear" />
   <link rel="canonical" href="https://scp7097.github.io/SCP7097-NikiTheBear/" />
   <meta property="og:url" content="https://scp7097.github.io/SCP7097-NikiTheBear/" />
   <meta name="theme-color" content="#f6f0e6" />
   <meta property="og:title" content="ManageBac+ — 学术驾驶舱" />
-  <meta property="og:description" content="零服务器优先的开源 ManageBac 增强扩展：成绩、趋势、DDL、课表、消息、桌面提醒与精准校时，一站完成。" />
+  <meta property="og:description" content="纯扩展单包、无需 Node.js 的开源 ManageBac 增强扩展：成绩、趋势、DDL、课表、消息、桌面提醒、精准校时与双配色切换，一站完成。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="stylesheet" href="assets/styles.css" />
@@ -57,7 +57,7 @@
           <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>
         </button>
-        <a class="btn btn-primary btn-sm header-cta" href="downloads/managebac-plus-extension-0.6.1.zip" download>
+        <a class="btn btn-primary btn-sm header-cta" href="downloads/managebac-plus-extension-0.6.2.zip" download>
           下载扩展
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
         </a>
@@ -76,7 +76,7 @@
     <a class="mobile-link" href="docs.html">文档中心 <span>DOCS</span></a>
     <a class="mobile-link" href="docs.html#architecture">架构 <span>ARCH</span></a>
     <div class="mobile-foot">
-      <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>下载纯扩展版 v0.6.1</a>
+      <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.2.zip" download>下载纯扩展版 v0.6.2</a>
       <a class="btn btn-outline" href="docs.html#install">查看安装文档</a>
     </div>
   </div>
@@ -92,15 +92,15 @@
         <div class="hero-copy">
           <div class="hero-eyebrow">
             <span class="pulse-dot" aria-hidden="true"></span>
-            <b>v0.6.1</b> · 零服务器优先 · 开源 Chromium 扩展
+            <b>v0.6.2</b> · 纯扩展单包 · 开源 Chromium 扩展
           </div>
           <h1>把 ManageBac<br />变成你的<br /><span class="hl">学术驾驶舱</span></h1>
           <p class="hero-lead">
-            ManageBac+ 自动同步你的<strong>课程、成绩、作业、课表与消息</strong>，在浏览器里生成一个离线可用的智能工作台。支持 AP、A-Level 与 IB DP —— 不用 Node.js，也没有云端账号。
+            ManageBac+ 自动同步你的<strong>课程、成绩、作业、课表与消息</strong>，在浏览器里生成一个离线可用的智能工作台。支持 AP、A-Level、IB DP 与<strong>一键双配色切换</strong>（十一配色 ↔ 炫彩极光，各含浅色 / 深色）—— 完全无需 Node.js，也没有云端账号。
           </p>
           <div class="hero-cta">
-            <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>
-              下载 v0.6.1
+            <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.2.zip" download>
+              下载 v0.6.2
               <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
             </a>
             <a class="btn btn-outline" href="docs.html">
@@ -133,7 +133,7 @@
               <aside class="wb-side">
                 <div class="wb-side-brand">
                   <img src="assets/favicon.svg" alt="" />
-                  <div><b>ManageBac+</b><small>v0.6.1</small></div>
+                  <div><b>ManageBac+</b><small>v0.6.2</small></div>
                 </div>
                 <div class="wb-side-label">今日</div>
                 <nav class="wb-nav" aria-label="工作台预览视图">
@@ -538,12 +538,12 @@
             <div class="extra-item">
               <span class="extra-kicker" style="--c:var(--c-teal)"><i></i>DATA</span>
               <h4>数据自主</h4>
-              <p>数据保存在本机 <code>chrome.storage.local</code>，支持 JSON 备份导出与导入；可选本地服务镜像到 <code>data/db.json</code>。</p>
+              <p>数据保存在本机 <code>chrome.storage.local</code>，支持 JSON 备份导出与导入，并兼容迁移旧版 <code>data/db.json</code>。</p>
             </div>
             <div class="extra-item">
-              <span class="extra-kicker" style="--c:var(--c-amber)"><i></i>PROFILES</span>
-              <h4>三套课程体系</h4>
-              <p>BNDS AP、A-Level 与 IB DP 内置可编辑模板，支持逐科覆写、加权表与导入 / 导出，按校规调整自己的算法。</p>
+              <span class="extra-kicker" style="--c:var(--c-amber)"><i></i>PROFILES &amp; THEMES</span>
+              <h4>三套体系与双配色</h4>
+              <p>BNDS AP、A-Level 与 IB DP 可编辑模板（含 CNCC 2026–2027 独立表）；一键切换 <b>十一配色 ↔ 炫彩极光</b>（各含浅色 / 深色）。</p>
             </div>
           </article>
         </div>
@@ -735,16 +735,16 @@
       <div class="container">
         <header class="section-head center" data-reveal>
           <div class="section-label"><span>04</span> 架构与隐私</div>
-          <h2>零服务器优先，<br />数据只经过你。</h2>
-          <p>没有云端账号，没有第三方统计 SDK。默认模式下，从采集到展示全部发生在你的浏览器里；需要本地文件镜像时，再加一层只监听回环地址的本地服务。</p>
+          <h2>纯扩展单包架构，<br />数据只经过你。</h2>
+          <p>没有云端账号，没有本地后台服务，也没有第三方统计 SDK。从采集、算分、趋势反推到桌面提醒，全部直接在你的浏览器里离线完成。</p>
         </header>
 
-        <div class="arch-grid">
+        <div class="arch-grid" style="grid-template-columns:1fr;">
           <article class="arch-card is-featured" data-reveal>
             <div class="arch-card-head">
-              <span class="arch-badge">默认推荐</span>
-              <h3>零服务器 · 纯扩展模式</h3>
-              <p>下载即用，不需要 Node.js，不需要保持命令行窗口打开。</p>
+              <span class="arch-badge">唯一分发架构</span>
+              <h3>纯扩展单包 · 零服务器离线工作台</h3>
+              <p>解压加载即用，完全无需 Node.js、无需启动本地服务器、无需命令行。</p>
             </div>
             <div class="flow">
               <div class="flow-node"><span class="flow-ico">MB</span><b>ManageBac 页面</b><small>已登录学生端</small></div>
@@ -753,32 +753,12 @@
               <span class="flow-arrow" aria-hidden="true">→</span>
               <div class="flow-node"><span class="flow-ico">DB</span><b>chrome.storage.<wbr>local</b><small>本机浏览器</small></div>
               <span class="flow-arrow" aria-hidden="true">→</span>
-              <div class="flow-node is-accent"><span class="flow-ico">M+</span><b>内置离线工作台</b><small>扩展页面</small></div>
+              <div class="flow-node is-accent"><span class="flow-ico">M+</span><b>内置离线工作台</b><small>十一 / 炫彩极光</small></div>
             </div>
             <ul class="arch-list">
-              <li>课程、成绩、作业、课表与消息摘要全部保存在本机浏览器。</li>
-              <li>支持 JSON 备份导出与导入，换设备可迁移。</li>
-              <li>本地服务只是旁路镜像，离线或超时会被静默忽略。</li>
-            </ul>
-          </article>
-
-          <article class="arch-card" data-reveal style="--reveal-delay:90ms">
-            <div class="arch-card-head">
-              <span class="arch-badge alt">可选</span>
-              <h3>扩展 + 本地服务模式</h3>
-              <p>需要 Node.js ≥ 20，全程零第三方 npm 依赖。</p>
-            </div>
-            <div class="flow compact">
-              <div class="flow-node"><b>扩展存储</b><small>主数据</small></div>
-              <span class="flow-arrow" aria-hidden="true">⇄</span>
-              <div class="flow-node"><b>127.0.0.1:4321</b><small>SSE 实时通道</small></div>
-              <span class="flow-arrow" aria-hidden="true">⇄</span>
-              <div class="flow-node"><b>data/db.json</b><small>本地文件镜像</small></div>
-            </div>
-            <ul class="arch-list">
-              <li>仅监听回环地址 <code>127.0.0.1</code>，不对局域网或公网暴露。</li>
-              <li><code>start-windows.bat</code> / <code>start-macos.command</code> 一键启动。</li>
-              <li>可选 <code>npm run autostart:install</code> 配置开机自启动。</li>
+              <li>课程、成绩、作业、课表、消息摘要与双配色偏好全部保存在本机浏览器。</li>
+              <li>支持 JSON 备份导出与导入，并在「数据管理」中兼容导入旧版 <code>data/db.json</code>。</li>
+              <li><code>chrome.alarms</code> 与 <code>chrome.notifications</code> 原生驱动自动同步、校时与桌面提醒。</li>
             </ul>
           </article>
         </div>
@@ -842,35 +822,21 @@
 
           <div class="download-cards">
             <article class="dl-card primary" data-reveal>
-              <div class="dl-head"><span class="dl-tag">推荐 · 零服务器</span><span class="dl-size">约 260 KB · 无需 Node.js</span></div>
-              <h3>纯扩展版</h3>
-              <p>完整离线工作台、消息中心、AP / A-Level / IB DP 规则配置、桌面提醒与精准校时，数据仅存本机浏览器。</p>
-              <code class="dl-file">managebac-plus-extension-0.6.1.zip</code>
+              <div class="dl-head"><span class="dl-tag">唯一推荐 · 纯扩展单包</span><span class="dl-size">零服务器 · 无需 Node.js</span></div>
+              <h3>ManageBac+ 纯扩展版</h3>
+              <p>解压加载即用：内置离线工作台、一键双配色切换（十一配色 ↔ 炫彩极光，各含浅色 / 深色）、CNCC 2026–2027 独立换算表、历史趋势反推与 Majors / Minors、消息中心、桌面提醒、精准校时与 JSON 备份迁移。</p>
+              <code class="dl-file">managebac-plus-extension-0.6.2.zip</code>
               <div class="dl-actions">
-                <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.1.zip" download>
-                  下载扩展
+                <a class="btn btn-primary" href="downloads/managebac-plus-extension-0.6.2.zip" download>
+                  下载扩展 v0.6.2
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
                 </a>
                 <a class="btn btn-outline" href="docs.html#install">安装文档</a>
               </div>
               <div class="dl-links">
-                <a href="downloads/INSTALL.pdf" target="_blank" rel="noopener">通用安装说明 PDF ↗</a>
-                <a href="downloads/INSTALL-WINDOWS.pdf" target="_blank" rel="noopener">Windows 指南 PDF ↗</a>
-                <a href="downloads/INSTALL-MACOS.pdf" target="_blank" rel="noopener">macOS 指南 PDF ↗</a>
-              </div>
-            </article>
-
-            <article class="dl-card" data-reveal style="--reveal-delay:90ms">
-              <div class="dl-head"><span class="dl-tag ghost">可选 · 完整包</span><span class="dl-size">约 486 KB · 需要 Node.js ≥ 20</span></div>
-              <h3>本地服务器版</h3>
-              <p>在纯扩展版基础上增加可选本地服务（仅监听 <code>127.0.0.1:4321</code>）、<code>data/db.json</code> 文件镜像、SSE 实时推送与开机自启动脚本。</p>
-              <code class="dl-file">managebac-plus-0.6.1.zip</code>
-              <div class="dl-actions">
-                <a class="btn btn-dark" href="downloads/managebac-plus-0.6.1.zip" download>
-                  下载完整包
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"/></svg>
-                </a>
-                <a class="btn btn-outline" href="docs.html#install-full">完整包文档</a>
+                <a href="docs.html#quickstart">3 分钟快速开始 →</a>
+                <a href="docs.html#gpa-rules">GPA 与 CNCC 规则 →</a>
+                <a href="docs.html#faq">旧版数据迁移说明 →</a>
               </div>
             </article>
           </div>
@@ -887,8 +853,8 @@
             <h2>把时间留给学习，<br />把整理交给 ManageBac+。</h2>
             <p>从下一次同步开始，让成绩、DDL 与消息自己排好队。开源、本地优先，随时可以带走你的数据。</p>
             <div class="cta-actions">
-              <a class="btn btn-light" href="downloads/managebac-plus-extension-0.6.1.zip" download>
-                下载 v0.6.1
+              <a class="btn btn-light" href="downloads/managebac-plus-extension-0.6.2.zip" download>
+                下载 v0.6.2
                 <svg class="arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
               </a>
               <a class="btn btn-outline-light" href="docs.html">阅读完整文档</a>
@@ -897,7 +863,7 @@
           <div class="cta-motif" aria-hidden="true">
             <span class="cd c1"></span><span class="cd c2"></span><span class="cd c3"></span>
           </div>
-          <div class="cta-stamp"><span>v0.6.1</span><span>MIT LICENSE</span></div>
+          <div class="cta-stamp"><span>v0.6.2</span><span>MIT LICENSE</span></div>
         </div>
       </div>
     </section>
@@ -910,7 +876,7 @@
         <div class="footer-about">
           <div class="footer-brand">
             <img src="assets/favicon.svg" alt="" />
-            <div><b>ManageBac+</b><span>BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</span></div>
+            <div><b>ManageBac+</b><span>BY SCP7097 &amp;&amp; NikiTheBear · v0.6.2</span></div>
           </div>
           <p>由 SCP7097 与 NikiTheBear 共同制作。零服务器优先的 ManageBac 增强扩展与离线工作台，为学生自己而做，把分散的信息整理成清晰的节奏。配色灵感来自十一学校校园的红砖、朱红校门与晴空。</p>
           <div class="footer-authors" aria-label="项目作者">
@@ -939,13 +905,13 @@
           <h4>项目</h4>
           <a href="docs.html#architecture">开发与架构</a>
           <a href="docs.html#changelog">更新日志</a>
-          <a href="downloads/INSTALL.pdf" target="_blank" rel="noopener">安装说明 PDF</a>
+          <a href="docs.html#install">安装指南</a>
           <a href="https://github.com/NikiTheBear/managebac-plus" target="_blank" rel="noopener">GitHub 源码 ↗</a>
         </div>
       </div>
       <div class="footer-bottom">
         <p>ManageBac+ 是独立开源项目，与 ManageBac / Faria Education Group 及北京十一学校官方无关。ManageBac 为其各自权利人的商标。站内界面与数值均为示例数据。<br />© 2026 SCP7097 &amp;&amp; NikiTheBear · Released under the MIT License.</p>
-        <div class="footer-meta">BUILT BY SCP7097 &amp;&amp; NikiTheBear · v0.6.1</div>
+        <div class="footer-meta">BUILT BY SCP7097 &amp;&amp; NikiTheBear · v0.6.2</div>
       </div>
     </div>
   </footer>

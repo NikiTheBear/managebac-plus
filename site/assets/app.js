@@ -455,10 +455,9 @@
   /* ---------- 9. Search modal ---------- */
   var SEARCH_INDEX = [
     { href: 'docs.html#quickstart', icon: '启', group: '开始', title: '快速开始', desc: '3 分钟上手：下载、解压、加载扩展、登录同步。', keywords: 'quickstart start 上手 安装 快速' },
-    { href: 'docs.html#install', icon: '装', group: '开始', title: '安装扩展', desc: '纯扩展版与完整包两种安装方式的总览。', keywords: 'install 安装 下载 zip chrome edge 扩展' },
-    { href: 'docs.html#install-extension', icon: '装', group: '开始', title: '纯扩展版安装（推荐）', desc: '无需 Node.js，加载已解压的扩展程序。', keywords: 'zerver pure extension 纯扩展 node 无需 manifest 开发者模式' },
-    { href: 'docs.html#install-full', icon: '装', group: '开始', title: '完整包 / 本地服务器版', desc: 'Node.js 20+、127.0.0.1:4321、data/db.json、SSE 与开机自启动。', keywords: 'full local server 完整包 本地服务 node 4321 autostart 自启动' },
-    { href: 'docs.html#first-sync', icon: '览', group: '开始', title: '首次同步与界面导览', desc: '弹窗控制、自动同步间隔与工作台路由一览。', keywords: 'sync first 同步 弹窗 popup 路由 自动同步' },
+    { href: 'docs.html#install', icon: '装', group: '开始', title: '安装扩展', desc: '纯扩展单包解压加载即用，无需 Node.js 与命令行。', keywords: 'install 安装 下载 zip chrome edge 扩展 纯扩展 单包' },
+    { href: 'docs.html#install-extension', icon: '装', group: '开始', title: '纯扩展单包安装', desc: '无需 Node.js，加载已解压的扩展程序，并兼容迁移旧版 data/db.json。', keywords: 'pure extension 纯扩展 node 无需 manifest 开发者模式 迁移 db.json' },
+    { href: 'docs.html#first-sync', icon: '览', group: '开始', title: '首次同步与双配色导览', desc: '弹窗控制、自动同步间隔、一键双配色切换与工作台路由一览。', keywords: 'sync first 同步 弹窗 popup 路由 自动同步 配色 十一配色 炫彩极光 prism 主题' },
     { href: 'docs.html#home', icon: '首', group: '功能指南', title: '首页与总 GPA', desc: '总 GPA、单科柱状图、近期动态、提分机会与单科详情。', keywords: 'home gpa 首页 总gpa 单科 柱状图 提分 ddl' },
     { href: 'docs.html#trends', icon: '趋', group: '功能指南', title: '成绩趋势', desc: '自然日快照、Major / Minor 曲线与历史回填估算。', keywords: 'trends history 趋势 曲线 major minor 快照 回填' },
     { href: 'docs.html#gpa-rules', icon: '规', group: '功能指南', title: 'GPA 与课程体系', desc: 'BNDS AP、A-Level、IB DP 与 MYP 规则模板。', keywords: 'gpa rules profile 规则 课程体系 加权 additive table 排除' },
@@ -472,13 +471,13 @@
     { href: 'docs.html#alerts', icon: '铃', group: '功能指南', title: '桌面提醒与精准校时', desc: '三类系统通知、提醒时机、去重基线、校时回退顺序与运行前提。', keywords: 'alerts notifications clock 提醒 通知 校时 date 服务器 课前 刚下课 授时' },
     { href: 'docs.html#browsers', icon: '览', group: '参考', title: '浏览器支持', desc: 'Chrome、Edge、Brave、Opera、Vivaldi；Firefox / Safari 暂不支持。', keywords: 'browser chrome edge brave opera vivaldi firefox safari 浏览器' },
     { href: 'docs.html#privacy', icon: '私', group: '参考', title: '隐私与安全', desc: '数据存放位置、权限、local-first 与导出备份注意事项。', keywords: 'privacy security 隐私 安全 数据 本机 storage local 权限' },
-    { href: 'docs.html#faq', icon: '问', group: '参考', title: '常见问题 FAQ', desc: 'Edge 安装、成绩为 0、收不到提醒、校时失败、端口占用等。', keywords: 'faq 常见问题 为什么 怎么办 收不到 提醒 成绩 0 端口 4321' },
-    { href: 'docs.html#architecture', icon: '构', group: '参考', title: '开发与架构', desc: '目录结构、模块职责、开发打包命令与双模式数据流。', keywords: 'architecture dev 架构 开发 目录 模块 npm run check pack start 数据流' },
-    { href: 'docs.html#changelog', icon: '志', group: '参考', title: '更新日志', desc: 'v0.6.1 / v0.6.0 / v0.5.x / v0.4.0 / v0.3.0 / v0.2.0 变更记录。', keywords: 'changelog 更新日志 版本 0.6.1 0.6.0 历史' },
+    { href: 'docs.html#faq', icon: '问', group: '参考', title: '常见问题 FAQ', desc: 'Edge 安装、成绩为 0、收不到提醒、双配色切换与旧版数据迁移等。', keywords: 'faq 常见问题 为什么 怎么办 收不到 提醒 成绩 0 配色 迁移 db.json' },
+    { href: 'docs.html#architecture', icon: '构', group: '参考', title: '开发与架构', desc: '目录结构、模块职责、开发打包命令与纯扩展数据流。', keywords: 'architecture dev 架构 开发 目录 模块 npm run check pack 数据流' },
+    { href: 'docs.html#changelog', icon: '志', group: '参考', title: '更新日志', desc: 'v0.6.2 / v0.6.1 / v0.6.0 / v0.5.x / v0.4.0 / v0.3.0 / v0.2.0 变更记录。', keywords: 'changelog 更新日志 版本 0.6.2 0.6.1 0.6.0 历史' },
     { href: 'index.html#features', icon: '首', group: '介绍首页', title: '核心功能总览', desc: '成绩驾驶舱、轮转课表、消息中心、模拟器、提醒与架构。', keywords: 'features 功能 首页 介绍 bento' },
     { href: 'index.html#gpa-lab', icon: '算', group: '介绍首页', title: 'GPA 交互计算器', desc: '拖动总评百分比，实时体验 BNDS 4.3 制内置规则。', keywords: 'calculator 计算器 交互 demo gpa 实验室' },
     { href: 'index.html#alerts', icon: '铃', group: '介绍首页', title: '提醒与校时演示', desc: '切换三类系统通知与提醒时机，查看校时回退链。', keywords: 'alerts demo 演示 提醒 校时 通知' },
-    { href: 'index.html#install', icon: '载', group: '介绍首页', title: '下载与安装', desc: '下载纯扩展版 / 完整包 ZIP 与 PDF 安装说明。', keywords: 'download install 下载 安装 zip pdf 扩展' }
+    { href: 'index.html#install', icon: '载', group: '介绍首页', title: '下载与安装', desc: '下载纯扩展单包 managebac-plus-extension-0.6.2.zip 并查阅安装文档。', keywords: 'download install 下载 安装 zip 扩展 0.6.2' }
   ];
   var POPULAR_HREFS = ['docs.html#quickstart', 'docs.html#install', 'docs.html#gpa-rules', 'docs.html#alerts', 'docs.html#faq', 'docs.html#architecture'];
   var searchModal = $('#search-modal');

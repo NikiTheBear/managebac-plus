@@ -1,6 +1,6 @@
 /**
  * ManageBac+ 独立本地 Web 工作台
- * 零框架、零构建依赖，直接从本地 API (/api/state + SSE /api/stream) 同步状态并调用 /shared/* 引擎。
+ * 零框架、零构建依赖，通过浏览器扩展消息通道 (WORKBENCH_API + chrome.storage.onChanged) 同步本地状态并调用 /shared/* 引擎。
  */
 import { classifyTaskBucket, isNotAssessed, parseDueMs } from '/shared/diff.js';
 import { taskCollections, taskKind, getTimelineBucket } from '/shared/tasks.js';
@@ -25,7 +25,6 @@ import { buildTaskGradeHistory } from '/shared/trends.js';
 let appState = null;
 const IS_EXTENSION_RUNTIME = Boolean(globalThis.chrome?.runtime?.id && location.protocol === 'chrome-extension:');
 let storageListenerRegistered = false;
-let sseSource = null;
 
 // TAB_META must stay declared before ui, since parseRoute reads it.
 const TAB_META = {
@@ -593,44 +592,35 @@ function requestManageBacHostAccess() {
 }
 
 async function api(path, options = {}) {
-  if (IS_EXTENSION_RUNTIME) {
-    return new Promise((resolve) => {
-      try {
-        let body = options.body;
-        if (typeof body === 'string') {
-          try { body = JSON.parse(body); } catch { /* keep raw string */ }
-        }
-        globalThis.chrome.runtime.sendMessage(
-          {
-            type: 'WORKBENCH_API',
-            method: options.method || 'GET',
-            pathname: path,
-            body,
-          },
-          (res) => {
-            const err = globalThis.chrome.runtime?.lastError;
-            if (err) {
-              resolve({ ok: false, error: err.message || 'extension_api_failed' });
-              return;
-            }
-            resolve(res?.data ?? { ok: false, error: res?.reason || 'extension_api_failed' });
-          },
-        );
-      } catch (err) {
-        resolve({ ok: false, error: err?.message || 'extension_api_failed' });
-      }
-    });
+  if (!IS_EXTENSION_RUNTIME) {
+    return { ok: false, error: 'extension_runtime_required' };
   }
-  const r = await fetch(path, {
-    headers: { 'Content-Type': 'application/json' },
-    ...options,
-    body: options.body !== undefined
-      ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body))
-      : undefined,
+  return new Promise((resolve) => {
+    try {
+      let body = options.body;
+      if (typeof body === 'string') {
+        try { body = JSON.parse(body); } catch { /* keep raw string */ }
+      }
+      globalThis.chrome.runtime.sendMessage(
+        {
+          type: 'WORKBENCH_API',
+          method: options.method || 'GET',
+          pathname: path,
+          body,
+        },
+        (res) => {
+          const err = globalThis.chrome.runtime?.lastError;
+          if (err) {
+            resolve({ ok: false, error: err.message || 'extension_api_failed' });
+            return;
+          }
+          resolve(res?.data ?? { ok: false, error: res?.reason || 'extension_api_failed' });
+        },
+      );
+    } catch (err) {
+      resolve({ ok: false, error: err?.message || 'extension_api_failed' });
+    }
   });
-  const data = await r.json().catch(() => ({ ok: false, error: `http_${r.status}` }));
-  if (!r.ok && data.ok !== false) return { ok: false, error: `http_${r.status}` };
-  return data;
 }
 
 function syncRulesDraftFromState() {
@@ -649,7 +639,7 @@ async function loadState({ forceResetDraft = false, silent = false } = {}) {
   const next = await api('/api/state');
   if (!next || next.ok === false) {
     if (!silent) {
-      toast(IS_EXTENSION_RUNTIME ? '读取扩展本地数据失败，请刷新页面或检查扩展状态' : '读取本地服务失败，请确认服务已启动');
+      toast('读取扩展本地数据失败，请刷新页面或检查扩展状态');
     }
     return;
   }
@@ -696,7 +686,7 @@ async function updateInbox(ids, patch) {
     await loadState({ silent: true });
     if (ids.length > 1) toast(`已在本机将 ${ids.length} 条消息标为已读`);
   } catch {
-    toast('未能保存消息状态，请检查本地服务');
+    toast('未能保存消息状态，请检查扩展状态');
   }
 }
 
@@ -731,61 +721,34 @@ function goTab(path, { replace = false } = {}) {
   showRoute();
 }
 
-/* ==================== SSE 实时推送 ==================== */
+/* ==================== 扩展本地存储实时同步 ==================== */
 function updateSseIndicator() {
   const dot = document.getElementById('sse-dot');
   const lbl = document.getElementById('sse-label');
   if (!dot || !lbl) return;
   dot.classList.toggle('on', ui.sseConnected);
-  if (IS_EXTENSION_RUNTIME) {
-    lbl.textContent = '扩展本地直连 · 实时同步';
-  } else {
-    lbl.textContent = ui.sseConnected ? '实时同步通道已连接' : '实时通道重连中…';
-  }
+  lbl.textContent = ui.sseConnected ? '扩展本地直连 · 实时同步' : '等待扩展本地连接';
 }
 
 function connectSse() {
-  if (IS_EXTENSION_RUNTIME) {
-    ui.sseConnected = true;
+  if (!IS_EXTENSION_RUNTIME) {
+    ui.sseConnected = false;
     updateSseIndicator();
-    if (!storageListenerRegistered && globalThis.chrome?.storage?.onChanged) {
-      storageListenerRegistered = true;
-      globalThis.chrome.storage.onChanged.addListener((changes, area) => {
-        if (area !== 'local' || !changes?.mbp_db_rev) return;
-        if (ui.tab === 'gpa-rules' && ui.rulesDirty) {
-          ui.ssePendingUpdate = true;
-          renderBanners();
-          return;
-        }
-        loadState({ forceResetDraft: false, silent: true });
-      });
-    }
     return;
   }
-  if (sseSource) {
-    try { sseSource.close(); } catch { /* ignore */ }
-  }
-  try {
-    sseSource = new EventSource('/api/stream');
-    sseSource.addEventListener('open', () => {
-      ui.sseConnected = true;
-      updateSseIndicator();
-    });
-    sseSource.addEventListener('error', () => {
-      ui.sseConnected = false;
-      updateSseIndicator();
-    });
-    sseSource.addEventListener('state_updated', () => {
+  ui.sseConnected = true;
+  updateSseIndicator();
+  if (!storageListenerRegistered && globalThis.chrome?.storage?.onChanged) {
+    storageListenerRegistered = true;
+    globalThis.chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes?.mbp_db_rev) return;
       if (ui.tab === 'gpa-rules' && ui.rulesDirty) {
         ui.ssePendingUpdate = true;
         renderBanners();
         return;
       }
-      loadState({ silent: true });
+      loadState({ forceResetDraft: false, silent: true });
     });
-  } catch {
-    ui.sseConnected = false;
-    updateSseIndicator();
   }
 }
 
@@ -859,13 +822,29 @@ function renderBanners() {
 function renderShell() {
   const { settings, dataset, events } = appState;
   const theme = settings.theme || 'light';
+  const palette = settings.palette === 'prism' ? 'prism' : 'bnds';
   document.documentElement.dataset.theme = theme;
-  document.documentElement.dataset.palette = 'bnds';
+  document.documentElement.dataset.palette = palette;
   const isDark = theme === 'dark' || (theme === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches);
+  const paletteBtn = document.getElementById('btn-palette');
+  if (paletteBtn) {
+    if (palette === 'bnds') {
+      paletteBtn.textContent = '✨ 炫彩极光';
+      paletteBtn.title = '当前：十一配色 · 点击切换炫彩极光';
+      paletteBtn.setAttribute('aria-label', '当前：十一配色 · 点击切换炫彩极光');
+    } else {
+      paletteBtn.textContent = '🏛️ 十一配色';
+      paletteBtn.title = '当前：炫彩极光 · 点击切换十一配色';
+      paletteBtn.setAttribute('aria-label', '当前：炫彩极光 · 点击切换十一配色');
+    }
+  }
   const themeBtn = document.getElementById('btn-theme');
   if (themeBtn) {
-    themeBtn.textContent = isDark ? '☀️ 十一浅色' : '🌙 十一深色';
-    const themeLabel = isDark ? '切换到浅色（十一配色）' : '切换到深色（十一配色）';
+    themeBtn.textContent = isDark
+      ? (palette === 'prism' ? '☀️ 极光浅色' : '☀️ 十一浅色')
+      : (palette === 'prism' ? '🌙 极光深色' : '🌙 十一深色');
+    const paletteLabel = palette === 'prism' ? '炫彩极光' : '十一配色';
+    const themeLabel = isDark ? `切换到浅色（${paletteLabel}）` : `切换到深色（${paletteLabel}）`;
     themeBtn.title = themeLabel;
     themeBtn.setAttribute('aria-label', themeLabel);
   }
@@ -885,7 +864,7 @@ function renderShell() {
   const profileTag = document.getElementById('profile-tag');
   const activeProfile = (appState.profiles || []).find((p) => p.id === settings.profileId);
   if (profileTag && activeProfile) {
-    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.6.1`;
+    profileTag.textContent = `${activeProfile.shortName || activeProfile.name} · v0.6.2`;
   }
 
   const dot = document.getElementById('source-dot');
@@ -931,7 +910,7 @@ function renderEmptyOnboarding(el) {
         <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/></svg>
       </div>
       <h2>连接 ManageBac，解锁炫彩全科算分</h2>
-      <p>所有课程成绩、任务与快照仅保存在本机 <code>data/db.json</code>。不上传云端，不内置任何真实账号信息。</p>
+      <p>所有课程成绩、任务与快照仅保存在当前浏览器本地（<code>chrome.storage.local</code>）。不上传云端，不内置任何真实账号信息。</p>
       <div class="steps">
         <div class="step-box">
           <div class="step-n">STEP 01</div>
@@ -1026,9 +1005,7 @@ function renderHomeTab(el) {
         <div class="home-chart-empty-ico" aria-hidden="true">📊</div>
         <strong>暂无已出分且计入 GPA 的课程</strong>
         <span class="muted">${rulesOk
-          ? (IS_EXTENSION_RUNTIME
-            ? '请确认 ManageBac 课程页已显示成绩，并在扩展详情中把网站访问权限设为“在所有网站上”，再点击右上角“同步 ManageBac”；纯扩展模式不需要 Node.js'
-            : '同步到课程总评后，将自动绘制各科彩色 GPA 柱状统计图')
+          ? '请确认 ManageBac 课程页已显示成绩，并在扩展详情中把网站访问权限设为“在所有网站上”，再点击右上角“同步 ManageBac”（独立扩展模式）'
           : '完成 GPA 规则配置后，将自动绘制各科 GPA 柱状统计图'}</span>
       </div>
     `;
@@ -2813,7 +2790,7 @@ function renderTasksTab(el) {
             <button data-tv="calendar" class="${ui.taskView === 'calendar' ? 'active' : ''}" type="button">月历</button>
           </div>
           <button class="btn btn-sm btn-primary" id="btn-toggle-add-task" type="button">${ui.addTaskOpen ? '收起表单' : '+ 添加 DDL'}</button>
-          <a class="btn btn-sm" href="/api/export.ics" data-export-ics>导出 .ics</a>
+          <a class="btn btn-sm" href="#export-ics" data-export-ics>导出 .ics</a>
         </div>
       </div>
       ${!archive && ui.taskView !== 'calendar' ? `
@@ -2930,7 +2907,7 @@ function renderTasksTab(el) {
   el.querySelectorAll('[data-done]').forEach((b) => b.addEventListener('click', async () => {
     const done = !settings.localDone?.[b.dataset.done];
     const res = await api(`/api/tasks/${encodeURIComponent(b.dataset.done)}/done`, { method: 'POST', body: { done } });
-    if (!res.ok) return toast('更新失败，请检查本地服务');
+    if (!res.ok) return toast('更新失败，请检查扩展状态');
     toast(done ? '已在本机标记完成' : '已撤销完成');
     loadState();
   }));
@@ -3007,7 +2984,7 @@ function renderReminderSettingsCardHtml() {
     return `
       <div class="card" style="box-shadow:none;" id="reminder-settings-card">
         <div class="card-head"><h3 class="card-title">🔔 桌面提醒与精准校时</h3></div>
-        <div class="muted">桌面提醒由浏览器扩展后台提供；请使用扩展内置工作台（扩展管理页加载的离线工作台）配置，本地服务器网页版无法发送系统通知。</div>
+        <div class="muted">桌面提醒由浏览器扩展后台提供；请从已安装的浏览器扩展中打开工作台以配置桌面提醒与精准校时。</div>
       </div>`;
   }
   const c = { ...DEFAULT_NOTIFY_UI, ...(notifyUi.config || {}) };
@@ -3459,14 +3436,10 @@ function renderScheduleTab(el) {
             <div class="card" style="box-shadow:none;">
               <div class="card-head" style="align-items:center;">
                 <h3 class="card-title">数据管理</h3>
-                ${IS_EXTENSION_RUNTIME
-                  ? '<span class="runtime-mode-pill ext">🟢 纯扩展零服务器模式（chrome.storage.local）</span>'
-                  : '<span class="runtime-mode-pill http">🔵 本地服务器模式（127.0.0.1:4321）</span>'}
+                <span class="runtime-mode-pill ext">🟢 独立扩展模式（chrome.storage.local）</span>
               </div>
               <p class="muted" style="margin:0 0 12px;line-height:1.6;">
-                ${IS_EXTENSION_RUNTIME
-                  ? '所有真实数据仅保存在当前浏览器本地（<code>chrome.storage.local</code>）。导出 JSON 备份可在设备间迁移，也可无损导入本地服务器模式；样例预览仅供体验界面（真实同步后会自动替换）。'
-                  : '所有真实数据仅保存在本机 <code>data/db.json</code>。导出 JSON 备份可在设备间迁移，也可一键导入纯扩展零服务器模式；样例预览仅供体验界面（真实同步后会自动替换）。'}
+                所有真实数据仅保存在当前浏览器本地（<code>chrome.storage.local</code>）。支持导出 JSON 备份跨设备迁移，也支持导入备份或迁移旧版 <code>data/db.json</code>；样例预览仅供体验界面（真实同步后会自动替换）。
               </p>
               <div class="row data-mgmt-actions">
                 <button class="btn btn-sm btn-primary" id="btn-export-backup" type="button">📤 导出 JSON 备份</button>
@@ -3751,10 +3724,7 @@ function renderScheduleTab(el) {
   });
 
   el.querySelector('#btn-s-reset')?.addEventListener('click', async () => {
-    const msg = IS_EXTENSION_RUNTIME
-      ? '确认清空当前浏览器扩展本地存储（chrome.storage.local）中的全部同步数据？'
-      : '确认清空本机 data/db.json 中的全部同步数据？';
-    if (!confirm(msg)) return;
+    if (!confirm('确认清空当前浏览器扩展本地存储（chrome.storage.local）中的全部同步数据？')) return;
     await api('/api/reset', { method: 'POST' });
     toast('已清空全部本地数据');
     loadState({ forceResetDraft: true });
@@ -5292,12 +5262,11 @@ const refreshButton = document.getElementById('btn-refresh');
 const refreshButtonLabel = document.getElementById('btn-refresh-label');
 if (refreshButtonLabel && IS_EXTENSION_RUNTIME) {
   refreshButtonLabel.textContent = '同步 ManageBac';
-  refreshButton?.setAttribute('title', '直接从 ManageBac 重新读取课程、作业与成绩（纯扩展模式无需 Node.js）');
+  refreshButton?.setAttribute('title', '直接从 ManageBac 重新读取课程、作业与成绩（独立扩展模式）');
 }
 refreshButton?.addEventListener('click', async () => {
   if (!IS_EXTENSION_RUNTIME) {
-    await loadState({ silent: true });
-    toast('已刷新本地数据库');
+    toast('请从浏览器扩展中打开工作台后同步数据');
     return;
   }
   if (refreshButton.disabled) return;
@@ -5326,6 +5295,12 @@ refreshButton?.addEventListener('click', async () => {
     refreshButton.disabled = false;
     if (refreshButtonLabel) refreshButtonLabel.textContent = originalLabel;
   }
+});
+document.getElementById('btn-palette')?.addEventListener('click', async () => {
+  const cur = appState?.settings?.palette === 'prism' ? 'prism' : 'bnds';
+  const next = cur === 'prism' ? 'bnds' : 'prism';
+  const ok = await patchSettings({ palette: next });
+  if (ok) toast(next === 'prism' ? '已切换为炫彩极光配色' : '已切换为十一配色');
 });
 document.getElementById('btn-theme')?.addEventListener('click', () => {
   const cur = appState?.settings?.theme || 'light';

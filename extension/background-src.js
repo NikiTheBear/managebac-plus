@@ -4,9 +4,8 @@
  *
  * 职责：
  *   1. 在 chrome.storage.local（mbp_db_v1）内运行完整 StoreCore + API 路由，实现零服务器纯扩展工作台
- *   2. 同步或诊断时优先落盘扩展本地存储，并静默镜像至可选本地服务（http://127.0.0.1:4321）
- *   3. 后台复用单个隐藏标签页补全缺失 Task Category Averages 或总评等级的课程（SWEEP_COURSES_IN_BG_TAB）
- *   4. 维护自动同步闹钟、去重并发全量同步、未读角标与桌面通知
+ *   2. 后台复用单个隐藏标签页补全缺失 Task Category Averages 或总评等级的课程（SWEEP_COURSES_IN_BG_TAB）
+ *   3. 维护自动同步闹钟、去重并发全量同步、未读角标、精准校时与桌面通知
  */
 
 import { StoreCore, dispatchApiRequest } from '../shared/store-core.js';
@@ -21,8 +20,7 @@ import {
   parseTimeApiServerMs,
 } from '../shared/clock.js';
 
-const VERSION = typeof EXT_VERSION !== 'undefined' ? EXT_VERSION : '0.6.1';
-const WEB_API = 'http://127.0.0.1:4321';
+const VERSION = typeof EXT_VERSION !== 'undefined' ? EXT_VERSION : '0.6.2';
 const MB_URL_PATTERNS = ['https://*.managebac.cn/*', 'https://*.managebac.com/*'];
 const SWEEP_TIMEOUT_MS = 5000;
 const SWEEP_POLL_INTERVAL_MS = 350;
@@ -533,30 +531,8 @@ function withSweepHash(rawUrl) {
   }
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = 1500) {
-  if (typeof fetch !== 'function') return null;
-  const canAbort = typeof AbortController === 'function' && typeof setTimeout === 'function';
-  const controller = canAbort ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => {
-    try { controller.abort(); } catch { /* ignore */ }
-  }, timeoutMs) : null;
-  try {
-    return await fetch(url, controller ? { ...options, signal: controller.signal } : options);
-  } catch {
-    return null;
-  } finally {
-    if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
-  }
-}
-
-async function checkServerHealth() {
-  const r = await fetchWithTimeout(`${WEB_API}/api/health`, { cache: 'no-store' }, 800);
-  if (!r || !r.ok) return { online: false };
-  try {
-    return { online: true, ...(await r.json()) };
-  } catch {
-    return { online: false };
-  }
+function getBadgeColor() {
+  return extStore?.db?.settings?.palette === 'prism' ? '#4F46E5' : '#C84332';
 }
 
 async function openWorkbench(hash = '') {
@@ -599,22 +575,13 @@ async function pushSync(payload, silent = false) {
   if (Number.isInteger(result?.unreadCount) || result?.newEventsCount > 0) {
     const count = result.unreadCount ?? result.newEventsCount;
     await chrome.action?.setBadgeText?.({ text: count ? String(count) : '' });
-    await chrome.action?.setBadgeBackgroundColor?.({ color: '#C84332' });
+    await chrome.action?.setBadgeBackgroundColor?.({ color: getBadgeColor() });
   }
   // 自动同步与手动同步都可触发桌面提醒（silent 只影响采集器进度提示）。
   await notifyFromSyncResult(result).catch(() => {});
   scheduleClassReminder().catch(() => {});
 
-  // 可选本地服务镜像：离线或超时静默忽略，永不影响纯扩展同步成功。
-  let serverOnline = false;
-  const mirrorRes = await fetchWithTimeout(`${WEB_API}/api/sync`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload || {}),
-  }, 1500);
-  serverOnline = Boolean(mirrorRes && mirrorRes.ok);
-
-  return { ok: true, storageMode: 'extension', serverOnline, ...result };
+  return { ok: true, storageMode: 'extension', ...result };
 }
 
 // 闹钟、各标签页定时器和手动按钮共用同一次全量同步。
@@ -823,11 +790,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'PUSH_DIAGNOSTIC': {
         const report = msg.report || {};
         const diagnostic = await withExtStore('diagnostic', (s) => s.saveDiagnostic(report));
-        await fetchWithTimeout(`${WEB_API}/api/diagnostic`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(report),
-        }, 1500);
         sendResponse({ ok: true, storageMode: 'extension', diagnostic });
         return;
       }
@@ -941,21 +903,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       case 'GET_POPUP_STATE': {
-        const [extHealth, serverHealth, local, cfg] = await Promise.all([
+        const [extHealth, local, cfg] = await Promise.all([
           withExtStore('popup', (s) => dispatchApiRequest(s, {
             method: 'GET',
             pathname: '/api/health',
             body: {},
             version: VERSION,
           })),
-          checkServerHealth(),
           chrome.storage.local.get(['mbp_last_result', 'mbp_last_sync_report', 'mbp_last_sync_at']),
           getAutoSyncConfig(),
         ]);
         const extData = extHealth?.data || {};
         if (Number.isInteger(extData.unreadCount)) {
           await chrome.action?.setBadgeText?.({ text: extData.unreadCount ? String(extData.unreadCount) : '' });
-          await chrome.action?.setBadgeBackgroundColor?.({ color: '#C84332' });
+          await chrome.action?.setBadgeBackgroundColor?.({ color: getBadgeColor() });
         }
         const prevLast = local?.mbp_last_result || {};
         const mergedLastResult = {
@@ -971,10 +932,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ok: true,
           storageMode: 'extension',
           extHealth,
-          serverHealth,
           health: {
             online: true,
-            serverOnline: Boolean(serverHealth?.online),
             ...extData,
             unreadCount: 'unreadCount' in extData ? extData.unreadCount : null,
             unweightedGpa: 'unweightedGpa' in extData ? extData.unweightedGpa : null,

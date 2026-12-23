@@ -1,4 +1,4 @@
-/* ManageBac+ v0.6.1 页内胶囊与菜单 · 十一配色（红砖朱门 / 暖石白） */
+/* ManageBac+ v0.6.2 页内胶囊与菜单 · 双配色（十一配色 / 炫彩极光） */
 
 #mbp2-pill {
   position: fixed;
@@ -70,6 +70,35 @@
 #mbp2-menu button:hover {
   background: #fbe9e3;
   color: #9a3226;
+}
+
+/* 炫彩极光（Prism Daylight）页内胶囊与菜单 */
+#mbp2-pill.mbp2-prism {
+  background: linear-gradient(135deg, #4f46e5 0%, #0ea5e9 100%);
+  box-shadow: 0 10px 26px -10px rgba(79, 70, 229, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+#mbp2-pill.mbp2-prism:hover {
+  box-shadow: 0 14px 30px -10px rgba(79, 70, 229, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+#mbp2-menu.mbp2-prism {
+  background: rgba(255, 255, 255, 0.97);
+  border-color: #dbe4ff;
+  box-shadow: 0 18px 44px -14px rgba(49, 46, 129, 0.3), 0 2px 6px rgba(49, 46, 129, 0.06);
+}
+
+#mbp2-menu.mbp2-prism .mbp2-head {
+  color: #64748b;
+}
+
+#mbp2-menu.mbp2-prism button {
+  color: #0f172a;
+}
+
+#mbp2-menu.mbp2-prism button:hover {
+  background: #eef2ff;
+  color: #4338ca;
 }
 
 /* 可选的页内深色模式（不影响 fixed 胶囊与菜单本身） */

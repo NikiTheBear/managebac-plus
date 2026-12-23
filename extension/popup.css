@@ -1,4 +1,4 @@
-/* ManageBac+ Popup — 十一配色（红砖朱门 Daylight / 夜色红砖 Dark） */
+/* ManageBac+ Popup — 双配色：十一配色（红砖朱门 / 夜色红砖）& 炫彩极光（Prism Daylight / Aurora Dark） */
 :root {
   color-scheme: light;
   --paper: #f6f0e6;
@@ -52,6 +52,60 @@
     radial-gradient(520px 240px at 100% -20%, rgba(240, 96, 78, 0.16), transparent 70%),
     radial-gradient(420px 220px at -10% 0%, rgba(121, 172, 255, 0.1), transparent 70%);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 20px -14px rgba(0, 0, 0, 0.6);
+}
+:root[data-palette="prism"] {
+  color-scheme: light;
+  --paper: #f5f7ff;
+  --surface: #ffffff;
+  --surface-2: #eef2ff;
+  --line: #dbe4ff;
+  --line-strong: #c7d2fe;
+  --ink: #0f172a;
+  --ink-2: #334155;
+  --muted: #64748b;
+  --faint: #94a3b8;
+  --accent: #4f46e5;
+  --accent-ink: #4338ca;
+  --accent-soft: #eef2ff;
+  --accent-grad: linear-gradient(135deg, #4f46e5, #0ea5e9);
+  --accent-grad-hover: linear-gradient(135deg, #4338ca, #0284c7);
+  --sky: #0ea5e9;
+  --positive: #059669;
+  --positive-soft: #d1fae5;
+  --danger: #dc2626;
+  --danger-soft: #ffe4e6;
+  --mark-grad: linear-gradient(135deg, #4f46e5 0%, #0284c7 100%);
+  --bg-glow:
+    radial-gradient(520px 240px at 100% -20%, rgba(14, 165, 233, 0.2), transparent 70%),
+    radial-gradient(420px 220px at -10% 0%, rgba(139, 92, 246, 0.14), transparent 70%);
+  --shadow: 0 1px 2px rgba(79, 70, 229, 0.06), 0 8px 20px -14px rgba(79, 70, 229, 0.26);
+}
+:root[data-palette="prism"][data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0a0f1e;
+  --surface: #0f172a;
+  --surface-2: #1e293b;
+  --line: #283548;
+  --line-strong: #3b4f6b;
+  --ink: #f8fafc;
+  --ink-2: #cbd5e1;
+  --muted: #94a3b8;
+  --faint: #64748b;
+  --accent: #38bdf8;
+  --accent-ink: #7dd3fc;
+  --accent-soft: rgba(56, 189, 248, 0.16);
+  --accent-grad: linear-gradient(135deg, #6366f1, #06b6d4);
+  --accent-grad-hover: linear-gradient(135deg, #4f46e5, #0891b2);
+  --sky: #38bdf8;
+  --positive: #34d399;
+  --positive-soft: rgba(16, 185, 129, 0.18);
+  --danger: #fb7185;
+  --danger-soft: rgba(244, 63, 94, 0.18);
+  --mark-grad: linear-gradient(135deg, #6366f1 0%, #06b6d4 100%);
+  --bg-glow:
+    radial-gradient(520px 240px at 100% -20%, rgba(6, 182, 212, 0.18), transparent 70%),
+    radial-gradient(420px 220px at -10% 0%, rgba(139, 92, 246, 0.16), transparent 70%);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 20px -14px rgba(0, 0, 0, 0.65);
 }
 
 * { box-sizing: border-box; }
